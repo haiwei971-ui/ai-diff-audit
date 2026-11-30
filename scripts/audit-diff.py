@@ -22,6 +22,8 @@ import sys
 from dataclasses import dataclass, asdict
 from typing import Iterator, List, Optional, Tuple
 
+VERSION = "1.2.0"
+
 
 @dataclass
 class Finding:
@@ -51,6 +53,28 @@ SKIP_TEST_PATTERNS = [
     (re.compile(r"\b(xit|xtest|xdescribe)\s*\("), "Added disabled xit/xtest/xdescribe test"),
     (re.compile(r"\bt\.Skip(Now|f)?\s*\("), "Added Go t.Skip() call"),
     (re.compile(r"#\s*\[\s*ignore\b"), "Added Rust #[ignore] attribute on test"),
+]
+
+TAUTOLOGICAL_ASSERT_PATTERNS = [
+    (re.compile(r"^\s*assert\s+True\s*(?:,.*|#.*)?$"), "Added tautological 'assert True' that checks nothing"),
+    (
+        re.compile(
+            r"\.\s*(assert_called(?:_once)?(?:_with)?|assert_awaited(?:_once)?(?:_with)?|"
+            r"assert_not_called|assert_not_awaited|assert_any_call|assert_has_calls)\s*(?:#.*)?$"
+        ),
+        "Mock assertion attribute referenced without '()' (bound method is always truthy)",
+    ),
+    (
+        re.compile(r"\bassert\s+all\(\s*(?:\[\s*\]|\(\s*\)|\{\s*\})\s*\)"),
+        "Vacuous 'assert all([])' on empty literal always evaluates to True",
+    ),
+]
+
+SILENT_RUNTIME_PATTERNS = [
+    (
+        re.compile(r"\burljoin\s*\([^,]+,\s*['\"]/[^/'\"][^'\"]*['\"]\s*\)"),
+        "urljoin(..., '/path') with leading '/' wipes out base URL path prefixes like '/v1' (RFC 3986)",
+    ),
 ]
 
 ASSERTION_PATTERNS = re.compile(
@@ -376,7 +400,7 @@ def parse_and_audit_diff(
                     )
                     break
 
-            # 4. Test-skipping cheats
+            # 4. Test-skipping cheats & tautological assertions
             if test_file:
                 if ASSERTION_PATTERNS.search(content):
                     test_assertions_added[current_file] = test_assertions_added.get(current_file, 0) + 1
@@ -386,6 +410,33 @@ def parse_and_audit_diff(
                             Finding(
                                 severity="CRITICAL",
                                 rule="TEST_SKIP_ADDED",
+                                file=current_file,
+                                line=line_num,
+                                message=msg,
+                                snippet=redact_snippet(content),
+                            )
+                        )
+                for pat, msg in TAUTOLOGICAL_ASSERT_PATTERNS:
+                    if pat.search(content):
+                        findings.append(
+                            Finding(
+                                severity="CRITICAL",
+                                rule="TAUTOLOGICAL_TEST_ASSERT",
+                                file=current_file,
+                                line=line_num,
+                                message=msg,
+                                snippet=redact_snippet(content),
+                            )
+                        )
+
+            # 4b. Silent Python runtime traps (e.g. urljoin leading "/" wipe)
+            if current_file.endswith(".py"):
+                for pat, msg in SILENT_RUNTIME_PATTERNS:
+                    if pat.search(content):
+                        findings.append(
+                            Finding(
+                                severity="WARNING",
+                                rule="SILENT_PATH_JOIN_WIPE",
                                 file=current_file,
                                 line=line_num,
                                 message=msg,
@@ -554,10 +605,49 @@ def format_receipt(scope_label: str, summary: dict, findings: List[Finding]) -> 
     return "\n".join(out)
 
 
+def _gh_escape_data(val: str) -> str:
+    return val.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _gh_escape_prop(val: str) -> str:
+    return (
+        val.replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+        .replace(":", "%3A")
+        .replace(",", "%2C")
+    )
+
+
+def format_github_annotations(scope_label: str, summary: dict, findings: List[Finding]) -> str:
+    lines: List[str] = []
+    for f in findings:
+        level = "error" if f.severity == "CRITICAL" else "warning"
+        props = [f"title={_gh_escape_prop(f.rule)}"]
+        if f.file and f.file != "<diff>":
+            props.append(f"file={_gh_escape_prop(f.file)}")
+            if f.line > 0:
+                props.append(f"line={f.line}")
+        detail = f.message
+        if f.snippet:
+            detail = f"{detail} ({f.snippet})"
+        lines.append(f"::{level} {','.join(props)}::{_gh_escape_data(detail)}")
+    lines.append(
+        f"::notice title=AI Diff Audit ({summary['verdict']})::"
+        + _gh_escape_data(
+            f"Scope: {scope_label} | Files: {summary['files_changed']} "
+            f"(+{summary['lines_added']}/-{summary['lines_removed']}) | "
+            f"Critical: {summary['critical_count']}, Warnings: {summary['warning_count']}"
+        )
+    )
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Read-only Git diff auditor that catches AI coding cheats, masked errors, secrets, and blast-radius drift."
     )
+    parser.add_argument("--version", action="version", version=f"ai-diff-audit {VERSION}")
     scope_group = parser.add_mutually_exclusive_group()
     scope_group.add_argument("--staged", action="store_true", help="Audit staged changes (git diff --cached)")
     scope_group.add_argument("--working", action="store_true", help="Audit working tree vs HEAD (default)")
@@ -574,8 +664,15 @@ def main() -> int:
         help="Restrict edits to this path prefix (repeatable; edits outside are CRITICAL)",
     )
     parser.add_argument("--strict", action="store_true", help="Exit 1 on WARNING findings as well as CRITICAL")
-    parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output (alias for --format json)")
+    parser.add_argument(
+        "--format",
+        choices=("text", "json", "github"),
+        default="text",
+        help="Output format: text (default receipt), json, or github (GitHub Actions PR annotations)",
+    )
     args = parser.parse_args()
+    out_format = "json" if args.json else args.format
 
     try:
         if args.diff_file:
@@ -600,13 +697,16 @@ def main() -> int:
         print(f"[ai-diff-audit] ERROR: {exc}", file=sys.stderr)
         return 2
 
-    if args.json:
+    if out_format == "json":
         payload = {
+            "version": VERSION,
             "scope": scope_label,
             "summary": summary,
             "findings": [asdict(f) for f in findings],
         }
         print(json.dumps(payload, indent=2))
+    elif out_format == "github":
+        print(format_github_annotations(scope_label, summary, findings))
     else:
         print(format_receipt(scope_label, summary, findings))
 
