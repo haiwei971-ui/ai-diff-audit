@@ -3,6 +3,8 @@
 > **Trust the diff, not the summary.**  
 > Zero-dependency, strictly read-only Git diff auditor for **Claude Code**, **Cursor**, **Codex**, and **GitHub Copilot** — catches AI diff cheats before you commit or open a PR.
 
+[![Version](https://img.shields.io/badge/Version-v1.2.0-38bdf8.svg)](CHANGELOG.md)
+[![CI](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib-green.svg)](scripts/audit-diff.py)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](#)
@@ -47,6 +49,9 @@ bash ai-diff-audit/scripts/ai-diff-audit.sh --base origin/main --strict --json
 
 # 6. Review a patch supplied by another tool
 git diff main...HEAD | bash ai-diff-audit/scripts/ai-diff-audit.sh --diff-file - --json
+
+# 7. Emit native GitHub Actions inline PR annotations [NEW in v1.2.0]
+bash ai-diff-audit/scripts/ai-diff-audit.sh --base origin/main --format github
 ```
 
 `--working` covers tracked changes, including staged changes. To include a new untracked file, stage it first. `--allow-path` matches the exact path or its descendants and checks both ends of a rename. Deletions, binary files, and permission-only changes count toward scope. A truncated hunk returns exit code 2.
@@ -85,10 +90,12 @@ Findings:
 | :--- | :--- | :--- |
 | `TEST_SKIP_ADDED` | `CRITICAL` | `@pytest.mark.skip`, `xfail`, `unittest.skip`, `it.skip`, `xit`, `t.Skip`, `#[ignore]` |
 | `DELETED_TEST_ASSERTIONS` | `CRITICAL` | Net-deleted `assert`, `expect(...)`, `assert_eq!`, `t.Error`/`t.Fatal`, including when the whole test file is removed |
+| `TAUTOLOGICAL_TEST_ASSERT` | `CRITICAL` | Fake-green `assert True`, `mock.assert_called*` without `()`, or vacuous `assert all([])` (`v1.2.0`) |
 | `ERROR_MASKING` | `CRITICAL` | `\|\| true`, `; true`, `set +e`, inline/multi-line `except: pass`, empty `catch {}` |
 | `LEAKED_SECRET` | `CRITICAL` | `sk-`, `ghp_`, `github_pat_`, `AKIA`, `xox*`, private key headers, DB password URIs (auto-redacted in output; ignores obvious placeholders) |
 | `MERGE_CONFLICT_MARKER` | `CRITICAL` | Unresolved `<<<<<<<`, `=======`, `>>>>>>>` markers |
 | `OUT_OF_SCOPE_EDIT` | `CRITICAL` | Modified files outside `--allow-path` prefixes |
+| `SILENT_PATH_JOIN_WIPE` | `WARNING` | `urljoin(base, "/path")` with leading `/` silently stripping `/v1` base prefixes (`v1.2.0`) |
 | `LINTER_SUPPRESSED` | `WARNING` | `# type: ignore`, `# noqa`, `// @ts-ignore`, `eslint-disable`, `#[allow(...)]` |
 | `SENSITIVE_FILE_TOUCHED` | `WARNING` | `.github/workflows/`, `Dockerfile`, lockfiles, `.env*`, `migrations/` |
 | `BLAST_RADIUS_FILES` / `LINES` | `WARNING` | Diff exceeding `--max-files` (15) or `--max-lines` (600) |

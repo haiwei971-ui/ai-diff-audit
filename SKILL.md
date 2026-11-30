@@ -65,7 +65,9 @@ git diff main...HEAD | bash scripts/ai-diff-audit.sh --diff-file -
 - `--max-lines <N>` — Warn when added + removed lines exceed `N` (default: `600`).
 - `--allow-path <PREFIX>` — Repeatable. Any modified file outside the listed prefixes is flagged `CRITICAL` (`OUT_OF_SCOPE_EDIT`).
 - `--strict` — Return exit code `1` on `WARNING` findings as well as `CRITICAL`.
-- `--json` — Emit structured JSON for CI gates or hooks.
+- `--json` — Emit structured JSON for CI gates or hooks (alias for `--format json`).
+- `--format {text,json,github}` — Emit human receipt (`text`), JSON (`json`), or native GitHub Actions PR annotations (`github`).
+- `--version` — Print `ai-diff-audit 1.2.0`.
 
 ### Exit Codes
 - `0` — Clean diff (or warnings only when `--strict` is not set).
