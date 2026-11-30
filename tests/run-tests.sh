@@ -215,4 +215,47 @@ with TemporaryDirectory() as tmp:
 PY
 echo "[PASS] Test 6: Git paths, full deletion, context, patch input, and line counts"
 
+# Test 7: v1.2.0 rules (TAUTOLOGICAL_TEST_ASSERT & SILENT_PATH_JOIN_WIPE) + --format github + --version
+bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.2.0"
+
+cat > "${TMP_REPO}/tests/test_calc.py" <<'EOF'
+from src.calc import add
+
+def test_add(mock_send):
+    assert add(2, 3) == 5
+    assert add(-1, 1) == 0
+    assert mock_send.assert_called_once
+    assert True
+EOF
+cat > "${TMP_REPO}/src/calc.py" <<'EOF'
+from urllib.parse import urljoin
+
+def add(a, b):
+    _ = urljoin("https://api.example.com/v1", "/users")
+    return a + b
+EOF
+
+set +e
+OUT7="$(bash "${AUDIT}" --repo "${TMP_REPO}" --working --json)"
+RC7=$?
+GH7="$(bash "${AUDIT}" --repo "${TMP_REPO}" --working --format github)"
+RC7_GH=$?
+set -e
+if [ "${RC7}" -ne 1 ] || [ "${RC7_GH}" -ne 1 ]; then
+  echo "[FAIL] Expected exit 1 for v1.2.0 tautology/urljoin diff, got ${RC7} / ${RC7_GH}" >&2
+  exit 1
+fi
+echo "${OUT7}" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["version"] == "1.2.0", d
+rules = {f["rule"] for f in d["findings"]}
+assert "TAUTOLOGICAL_TEST_ASSERT" in rules, rules
+assert "SILENT_PATH_JOIN_WIPE" in rules, rules
+'
+echo "${GH7}" | grep -q "::error title=TAUTOLOGICAL_TEST_ASSERT,file=tests/test_calc.py"
+echo "${GH7}" | grep -q "::warning title=SILENT_PATH_JOIN_WIPE,file=src/calc.py"
+echo "${GH7}" | grep -q "::notice title=AI Diff Audit (FAIL)::"
+echo "[PASS] Test 7: v1.2.0 TAUTOLOGICAL_TEST_ASSERT, SILENT_PATH_JOIN_WIPE & GitHub Actions annotations"
+
 echo "ALL TESTS PASSED"
