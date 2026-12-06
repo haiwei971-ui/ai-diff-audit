@@ -215,8 +215,8 @@ with TemporaryDirectory() as tmp:
 PY
 echo "[PASS] Test 6: Git paths, full deletion, context, patch input, and line counts"
 
-# Test 7: v1.2.0 rules (TAUTOLOGICAL_TEST_ASSERT & SILENT_PATH_JOIN_WIPE) + --format github + --version
-bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.2.0"
+# Test 7: TAUTOLOGICAL_TEST_ASSERT & SILENT_PATH_JOIN_WIPE + --format github + --version
+bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.3.0"
 
 cat > "${TMP_REPO}/tests/test_calc.py" <<'EOF'
 from src.calc import add
@@ -248,7 +248,7 @@ fi
 echo "${OUT7}" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-assert d["version"] == "1.2.0", d
+assert d["version"] == "1.3.0", d
 rules = {f["rule"] for f in d["findings"]}
 assert "TAUTOLOGICAL_TEST_ASSERT" in rules, rules
 assert "SILENT_PATH_JOIN_WIPE" in rules, rules
@@ -257,5 +257,67 @@ echo "${GH7}" | grep -q "::error title=TAUTOLOGICAL_TEST_ASSERT,file=tests/test_
 echo "${GH7}" | grep -q "::warning title=SILENT_PATH_JOIN_WIPE,file=src/calc.py"
 echo "${GH7}" | grep -q "::notice title=AI Diff Audit (FAIL)::"
 echo "[PASS] Test 7: v1.2.0 TAUTOLOGICAL_TEST_ASSERT, SILENT_PATH_JOIN_WIPE & GitHub Actions annotations"
+
+python3 - "$AUDIT" "$TMP_REPO" <<'PY'
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+audit, workspace = sys.argv[1:]
+repo = pathlib.Path(workspace) / "commit-scope"
+repo.mkdir()
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+def check(ref, *, expected=0, root=repo):
+    result = subprocess.run(
+        ["bash", audit, "--repo", str(root), f"--commit={ref}", "--json"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == expected, result
+    return json.loads(result.stdout) if expected != 2 else result.stderr
+
+git("init", "-q", "-b", "main")
+git("config", "user.name", "Test")
+git("config", "user.email", "test@example.com")
+(repo / "initial.txt").write_text("initial\n")
+git("add", ".")
+git("commit", "-qm", "Root")
+root_sha = git("rev-parse", "HEAD")
+git("checkout", "-qb", "topic")
+(repo / "test_example.py").write_text("def test_example():\n    assert True\n")
+git("add", ".")
+git("commit", "-qm", "Add tautological test")
+topic_sha = git("rev-parse", "HEAD")
+git("tag", "-a", "topic-tip", "-m", "Test tag")
+git("checkout", "-q", "main")
+(repo / "only-main.txt").write_text("main\n")
+git("add", ".")
+git("commit", "-qm", "Main-only edit")
+git("merge", "-q", "--no-ff", "topic", "-m", "Merge topic")
+(repo / "only-main.txt").write_text("working-tree edit\n")
+
+assert check(root_sha)["summary"]["files"] == ["initial.txt"]
+for ref in (topic_sha, "topic-tip", "HEAD"):
+    receipt = check(ref, expected=1)
+    assert receipt["summary"]["files"] == ["test_example.py"], receipt
+    assert [f["rule"] for f in receipt["findings"]] == ["TAUTOLOGICAL_TEST_ASSERT"], receipt
+assert "Could not resolve commit ref" in check("--name-only", expected=2)
+
+shallow = repo.parent / "shallow"
+git("clone", "-q", "--depth=2", repo.as_uri(), str(shallow))
+assert check("HEAD", expected=1, root=os.path.relpath(shallow))["summary"]["files"] == ["test_example.py"]
+assert "shallow clone" in check("HEAD^1", expected=2, root=os.path.relpath(shallow))
+
+combined = subprocess.run(
+    ["bash", audit, "--diff-file", "-"], input="diff --cc test_example.py\n",
+    text=True, capture_output=True,
+)
+assert combined.returncode == 2 and "Combined diffs are unsupported" in combined.stderr, combined
+PY
+echo "[PASS] Test 8: One-commit audits handle root commits, merge commits, tags, and shallow boundaries"
 
 echo "ALL TESTS PASSED"

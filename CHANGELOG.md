@@ -3,6 +3,11 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-06
+
+- `--commit REF` audits a single commit in any output format. Merge commits are compared with their first parent, and root commits are compared with the empty tree.
+- Combined patches and commits with unavailable history at a shallow boundary produce an explicit audit error.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

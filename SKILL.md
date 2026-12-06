@@ -67,7 +67,8 @@ git diff main...HEAD | bash scripts/ai-diff-audit.sh --diff-file -
 - `--strict` — Return exit code `1` on `WARNING` findings as well as `CRITICAL`.
 - `--json` — Emit structured JSON for CI gates or hooks (alias for `--format json`).
 - `--format {text,json,github}` — Emit human receipt (`text`), JSON (`json`), or native GitHub Actions PR annotations (`github`).
-- `--version` — Print `ai-diff-audit 1.2.0`.
+- `--commit REF` — Audit one committed change against its first parent.
+- `--version` — Print `ai-diff-audit 1.3.0`.
 
 ### Exit Codes
 - `0` — Clean diff (or warnings only when `--strict` is not set).
@@ -79,7 +80,7 @@ git diff main...HEAD | bash scripts/ai-diff-audit.sh --diff-file -
 ## PR Verification Receipt Protocol
 
 When reporting task completion after running this skill, include the raw `AI DIFF AUDIT RECEIPT` block in your summary or PR description:
-1. Exact audit scope (`--staged`, `--working`, or `--base main`).
+1. Exact audit scope (`--staged`, `--working`, `--base main`, or `--commit REF`).
 2. Blast radius (`files_changed`, `+added / -removed` lines) and test assertion delta (`+added / -removed` assertions).
 3. Confirmation that `critical: 0` (and explicit explanation for any remaining warnings such as lockfile updates or intentional suppressions).
 

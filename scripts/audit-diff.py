@@ -16,13 +16,14 @@ License: MIT
 import argparse
 import codecs
 import json
+import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass, asdict
 from typing import Iterator, List, Optional, Tuple
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 
 @dataclass
@@ -157,27 +158,42 @@ def is_sensitive_path(path: str) -> bool:
     return any(p.search(path) for p in SENSITIVE_PATH_PATTERNS)
 
 
-def run_git_diff(repo_dir: str, mode: str, base_ref: Optional[str]) -> str:
+def run_git_diff(repo_dir: str, mode: str, ref: Optional[str]) -> str:
     git = ["git", "--no-optional-locks", "-C", repo_dir]
     cmd = git + [
         "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false",
-        "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+        "show" if mode == "commit" else "diff",
+        "--no-color", "--no-ext-diff", "--no-textconv",
         "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", "--unified=1",
         "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",
         "--submodule=short", "--ignore-submodules=none",
     ]
     if mode == "staged":
         cmd.append("--cached")
-    elif mode == "base":
-        if not base_ref:
-            raise ValueError("--base requires a git ref (e.g. main)")
+    elif mode in ("base", "commit"):
+        if not ref:
+            raise ValueError(f"--{mode} requires a git ref (e.g. main)")
         resolved = subprocess.run(
-            git + ["rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"],
+            git + ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
             capture_output=True,
         )
         if resolved.returncode:
-            raise ValueError(f"Could not resolve base ref: {base_ref!r}")
-        cmd.append(f"{resolved.stdout.decode('ascii').strip()}...HEAD")
+            label = "base" if mode == "base" else "commit"
+            raise ValueError(f"Could not resolve {label} ref: {ref!r}")
+        commit = resolved.stdout.decode("ascii").strip()
+        if mode == "commit":
+            if subprocess.run(
+                git + ["rev-parse", "--is-shallow-repository"], capture_output=True, check=True,
+            ).stdout.strip() == b"true":
+                shallow_file = subprocess.run(
+                    git + ["rev-parse", "--git-path", "shallow"], capture_output=True, check=True,
+                ).stdout.rstrip(b"\n")
+                with open(os.path.join(repo_dir, os.fsdecode(shallow_file)), "rb") as fh:
+                    if commit.encode("ascii") in fh.read().splitlines():
+                        raise ValueError("Commit parent is unavailable in this shallow clone. Fetch more history.")
+            cmd.extend(["--format=", "--no-notes", "--no-show-signature", "--root", "--diff-merges=first-parent", commit])
+        else:
+            cmd.append(f"{commit}...HEAD")
     elif mode == "working":
         # Include both staged and unstaged changes relative to HEAD when HEAD exists
         head_check = subprocess.run(
@@ -265,6 +281,8 @@ def diff_sections(diff_text: str) -> Iterator[Tuple[Optional[str], Optional[str]
                 raise ValueError("Invalid diff hunk line counts")
             continue
 
+        if line.startswith(("diff --cc ", "diff --combined ", "@@@")):
+            raise ValueError("Combined diffs are unsupported. Audit the merge with --commit REF.")
         if line.startswith("diff --git "):
             yield old_path, new_path, changes
             old_path, new_path = git_header_paths(line[len("diff --git "):])
@@ -652,6 +670,7 @@ def main() -> int:
     scope_group.add_argument("--staged", action="store_true", help="Audit staged changes (git diff --cached)")
     scope_group.add_argument("--working", action="store_true", help="Audit working tree vs HEAD (default)")
     scope_group.add_argument("--base", metavar="REF", help="Audit branch diff against base ref (git diff REF...HEAD)")
+    scope_group.add_argument("--commit", metavar="REF", help="Audit one commit against its first parent")
     scope_group.add_argument("--diff-file", metavar="PATH", help="Audit a unified diff file (use '-' for stdin)")
 
     parser.add_argument("--repo", default=".", help="Path to git repository (default: current directory)")
@@ -689,6 +708,9 @@ def main() -> int:
         elif args.base:
             diff_text = run_git_diff(args.repo, "base", args.base)
             scope_label = f"git diff {args.base}...HEAD"
+        elif args.commit:
+            diff_text = run_git_diff(args.repo, "commit", args.commit)
+            scope_label = f"git show {args.commit} (first parent)"
         else:
             diff_text = run_git_diff(args.repo, "working", None)
             scope_label = "git diff HEAD (working tree)"

@@ -3,7 +3,7 @@
 > **Trust the diff, not the summary.**  
 > Zero-dependency, strictly read-only Git diff auditor for **Claude Code**, **Cursor**, **Codex**, and **GitHub Copilot** — catches AI diff cheats before you commit or open a PR.
 
-[![Version](https://img.shields.io/badge/Version-v1.2.0-38bdf8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.3.0-38bdf8.svg)](CHANGELOG.md)
 [![CI](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib-green.svg)](scripts/audit-diff.py)
@@ -52,9 +52,14 @@ git diff main...HEAD | bash ai-diff-audit/scripts/ai-diff-audit.sh --diff-file -
 
 # 7. Emit native GitHub Actions inline PR annotations [NEW in v1.2.0]
 bash ai-diff-audit/scripts/ai-diff-audit.sh --base origin/main --format github
+
+# 8. Reproduce a review of one committed change
+bash ai-diff-audit/scripts/ai-diff-audit.sh --commit HEAD --json
 ```
 
 `--working` covers tracked changes, including staged changes. To include a new untracked file, stage it first. `--allow-path` matches the exact path or its descendants and checks both ends of a rename. Deletions, binary files, and permission-only changes count toward scope. A truncated hunk returns exit code 2.
+
+`--commit REF` accepts a commit SHA, branch, or tag and ignores working-tree and index changes. For a merge, it audits what landed relative to the first parent. At a shallow history boundary, fetch more history before auditing that commit.
 
 ---
 
