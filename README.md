@@ -1,9 +1,8 @@
 # ai-diff-audit
 
-> **Trust the diff, not the summary.**  
-> Zero-dependency, strictly read-only Git diff auditor for **Claude Code**, **Cursor**, **Codex**, and **GitHub Copilot** — catches AI diff cheats before you commit or open a PR.
+Review changes that can leave CI green after a test is weakened or a file is edited outside the requested scope. Runs locally and in GitHub Actions with Git and Python's standard library.
 
-[![Version](https://img.shields.io/badge/Version-v1.3.0-38bdf8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.4.0-38bdf8.svg)](CHANGELOG.md)
 [![CI](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib-green.svg)](scripts/audit-diff.py)
@@ -31,7 +30,50 @@ When AI coding agents hit a stubborn test failure or linter error, they often op
 
 ```bash
 git clone https://github.com/haiwei971-ui/ai-diff-audit.git
+python3 ai-diff-audit/scripts/audit-diff.py --repo /path/to/your/repo --staged --report-only
+```
 
+Try it with a self-contained patch before using it on a repository. The example reports the weakened mock assertion and exits successfully in report-only mode.
+
+```bash
+python3 ai-diff-audit/scripts/audit-diff.py --diff-file - --report-only <<'PATCH'
+--- a/tests/test_payment.py
++++ b/tests/test_payment.py
+@@ -1,2 +1,2 @@
+ def test_payment(mock_send):
+-    mock_send.assert_called_once()
++    mock_send.assert_called_once
+PATCH
+```
+
+## GitHub Actions
+
+Save the workflow below as `.github/workflows/diff-audit.yml` in your repository. The action annotates findings and starts in report-only mode. Set `fail-on: critical` after reviewing the results on your PRs. Use `fail-on: warning` to gate on warnings too.
+
+```yaml
+name: Diff Audit
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: haiwei971-ui/ai-diff-audit@v1.4.0
+        with:
+          base-ref: ${{ github.event.pull_request.base.sha }}
+          fail-on: none
+```
+
+Use the optional `allow-paths` input for a scope that applies to every PR using the workflow. Enter one repository-relative prefix per line. The action checks both paths of a rename.
+
+## CLI Reference
+
+```bash
 # 1. Audit working tree changes vs HEAD
 bash ai-diff-audit/scripts/ai-diff-audit.sh --working
 
@@ -60,6 +102,8 @@ bash ai-diff-audit/scripts/ai-diff-audit.sh --commit HEAD --json
 `--working` covers tracked changes, including staged changes. To include a new untracked file, stage it first. `--allow-path` matches the exact path or its descendants and checks both ends of a rename. Deletions, binary files, and permission-only changes count toward scope. A truncated hunk returns exit code 2.
 
 `--commit REF` accepts a commit SHA, branch, or tag and ignores working-tree and index changes. For a merge, it audits what landed relative to the first parent. At a shallow history boundary, fetch more history before auditing that commit.
+
+Exit codes are `0` for success, `1` for findings that exceed the selected threshold, and `2` for invalid input or a failed audit. `--report-only` preserves `PASS`, `WARN`, or `FAIL` in the report and returns `0` for findings. Invalid inputs still return `2`.
 
 ---
 
@@ -109,6 +153,8 @@ Findings:
 ---
 
 ## Run Tests Locally
+
+The test suite includes labeled patches for intentional documentation examples, removed assertions, disabled tests, and scope changes. Checks operate on unified diffs. Missing surrounding lines, multi-line constructs, and changes in test intent still need human review.
 
 A PASS means the diff triggered none of the configured checks. Run the project's tests and review the behavioral changes before merging.
 

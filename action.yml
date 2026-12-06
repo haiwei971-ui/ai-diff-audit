@@ -1,0 +1,38 @@
+name: AI Diff Audit
+description: Review test weakening and out-of-scope edits in a pull request
+inputs:
+  base-ref:
+    description: Base branch or commit available in the checked-out repository
+    required: true
+  allow-paths:
+    description: Repository-relative allowed path prefixes, one per line
+    required: false
+    default: ""
+  fail-on:
+    description: "Gate severity: none (report only), critical, or warning"
+    required: false
+    default: "none"
+runs:
+  using: composite
+  steps:
+    - name: Audit the proposed diff
+      shell: bash
+      env:
+        AUDIT_BASE_REF: ${{ inputs.base-ref }}
+        AUDIT_ALLOW_PATHS: ${{ inputs.allow-paths }}
+        AUDIT_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        args=(--base="$AUDIT_BASE_REF" --format github)
+        case "$AUDIT_FAIL_ON" in
+          none) args+=(--report-only) ;;
+          critical) ;;
+          warning) args+=(--strict) ;;
+          *)
+            echo "Invalid fail-on value. Expected none, critical, or warning." >&2
+            exit 2
+            ;;
+        esac
+        while IFS= read -r path; do
+          [[ -z "$path" ]] || args+=(--allow-path="$path")
+        done <<< "$AUDIT_ALLOW_PATHS"
+        python3 "$GITHUB_ACTION_PATH/scripts/audit-diff.py" "${args[@]}"
