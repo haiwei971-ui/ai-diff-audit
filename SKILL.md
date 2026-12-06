@@ -68,7 +68,8 @@ git diff main...HEAD | bash scripts/ai-diff-audit.sh --diff-file -
 - `--json` — Emit structured JSON for CI gates or hooks (alias for `--format json`).
 - `--format {text,json,github}` — Emit human receipt (`text`), JSON (`json`), or native GitHub Actions PR annotations (`github`).
 - `--commit REF` — Audit one committed change against its first parent.
-- `--version` — Print `ai-diff-audit 1.3.0`.
+- `--report-only` — Report findings without blocking a commit or PR. Input errors still exit 2.
+- `--version` — Print `ai-diff-audit 1.4.0`.
 
 ### Exit Codes
 - `0` — Clean diff (or warnings only when `--strict` is not set).
