@@ -3,6 +3,13 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-06
+
+- Scope code heuristics by file type and skip matches inside same-line code examples and comments. Documentation still counts toward path and size policy.
+- Detect more Python test weakening, including runtime `pytest.xfail()`, removed exception or mock assertions, and tuple assertions.
+- Add a reusable GitHub Action with report-only rollout and configurable severity. Invalid inputs still fail the workflow.
+- Add labeled regression cases for finding accuracy, scope, and exit behavior.
+
 ## [1.3.0] - 2026-12-06
 
 - `--commit REF` audits a single commit in any output format. Merge commits are compared with their first parent, and root commits are compared with the empty tree.
