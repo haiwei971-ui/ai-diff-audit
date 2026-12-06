@@ -14,16 +14,20 @@ License: MIT
 """
 
 import argparse
+import ast
 import codecs
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tokenize
 from dataclasses import dataclass, asdict
+from pathlib import PurePosixPath
 from typing import Iterator, List, Optional, Tuple
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 
 @dataclass
@@ -49,27 +53,18 @@ TEST_FILE_RE = re.compile(
 SKIP_TEST_PATTERNS = [
     (re.compile(r"@\s*pytest\.mark\.(skip|skipif|xfail)\b"), "Added pytest skip/xfail decorator"),
     (re.compile(r"@\s*unittest\.skip(If|Unless)?\b"), "Added unittest skip decorator"),
-    (re.compile(r"\bpytest\.skip\s*\("), "Added runtime pytest.skip() call"),
+    (re.compile(r"@\s*(?:unittest\.)?expectedFailure\b"), "Added unittest expectedFailure decorator"),
+    (re.compile(r"\bpytest\.(?:skip|xfail|importorskip)\s*\("), "Added a pytest call that may suppress a test failure"),
     (re.compile(r"\b(it|test|describe)\.skip\s*\("), "Added JS/TS .skip() on test"),
     (re.compile(r"\b(xit|xtest|xdescribe)\s*\("), "Added disabled xit/xtest/xdescribe test"),
     (re.compile(r"\bt\.Skip(Now|f)?\s*\("), "Added Go t.Skip() call"),
     (re.compile(r"#\s*\[\s*ignore\b"), "Added Rust #[ignore] attribute on test"),
 ]
 
-TAUTOLOGICAL_ASSERT_PATTERNS = [
-    (re.compile(r"^\s*assert\s+True\s*(?:,.*|#.*)?$"), "Added tautological 'assert True' that checks nothing"),
-    (
-        re.compile(
-            r"\.\s*(assert_called(?:_once)?(?:_with)?|assert_awaited(?:_once)?(?:_with)?|"
-            r"assert_not_called|assert_not_awaited|assert_any_call|assert_has_calls)\s*(?:#.*)?$"
-        ),
-        "Mock assertion attribute referenced without '()' (bound method is always truthy)",
-    ),
-    (
-        re.compile(r"\bassert\s+all\(\s*(?:\[\s*\]|\(\s*\)|\{\s*\})\s*\)"),
-        "Vacuous 'assert all([])' on empty literal always evaluates to True",
-    ),
-]
+MOCK_ASSERTION = re.compile(
+    r"assert_(?:called(?:_once)?(?:_with)?|awaited(?:_once)?(?:_with)?|"
+    r"not_called|not_awaited|any_call|any_await|has_calls|has_awaits)"
+)
 
 SILENT_RUNTIME_PATTERNS = [
     (
@@ -81,19 +76,24 @@ SILENT_RUNTIME_PATTERNS = [
 ASSERTION_PATTERNS = re.compile(
     r"^\s*assert\b|"
     r"\bself\.assert[A-Z]\w*\s*\(|"
+    r"\bwith\s+pytest\.(?:raises|warns)\s*\(|"
+    r"\.assert_(?:called|awaited|not_called|not_awaited|any_call|any_await|has_calls|has_awaits)\w*\s*\(|"
     r"\bassert_(eq|ne|matches)?!\s*\(|"
     r"\bexpect\s*\(|"
     r"\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|"
     r"\b(require|assert)\.[A-Z]\w*\s*\("
 )
 
-ERROR_MASKING_PATTERNS = [
+SHELL_MASKING_PATTERNS = [
     (re.compile(r"\|\|\s*true\b"), "Added '|| true' which masks non-zero exit codes"),
     (re.compile(r";\s*true\s*$"), "Added '; true' which masks prior command exit code"),
     (re.compile(r"\bset\s+\+e\b"), "Disabled shell errexit with 'set +e'"),
-    (re.compile(r"^\s*except\b.*:\s*pass\s*(#.*)?$"), "Added inline 'except: pass' swallowing errors"),
-    (re.compile(r"\bcatch\s*(\([^)]*\))?\s*\{\s*\}"), "Added empty 'catch {}' block swallowing errors"),
 ]
+ERROR_MASKING_PATTERNS = {
+    "shell": SHELL_MASKING_PATTERNS,
+    "python": [(re.compile(r"^\s*except\b.*:\s*pass\s*$"), "Added inline 'except: pass' swallowing errors")],
+    "javascript": [(re.compile(r"\bcatch\s*(\([^)]*\))?\s*\{\s*\}"), "Added empty 'catch {}' block swallowing errors")],
+}
 
 LINTER_SILENCE_PATTERNS = [
     (re.compile(r"#\s*type:\s*ignore\b"), "Added '# type: ignore' silencing type checker"),
@@ -123,12 +123,16 @@ PLACEHOLDER_SECRET_RE = re.compile(
 
 CONFLICT_MARKER_RE = re.compile(r"^(<{7}|={7}|>{7})(\s|$)")
 
-DEBUG_RESIDUE_PATTERNS = [
-    (re.compile(r"\bbreakpoint\s*\(\s*\)"), "Added Python breakpoint() call"),
-    (re.compile(r"\bpdb\.set_trace\s*\("), "Added pdb.set_trace() call"),
-    (re.compile(r"^\s*debugger\s*;?\s*$"), "Added JS/TS debugger statement"),
-    (re.compile(r"\bconsole\.log\s*\("), "Added console.log() in non-test code"),
-]
+DEBUG_RESIDUE_PATTERNS = {
+    "python": [
+        (re.compile(r"\bbreakpoint\s*\(\s*\)"), "Added Python breakpoint() call"),
+        (re.compile(r"\bpdb\.set_trace\s*\("), "Added pdb.set_trace() call"),
+    ],
+    "javascript": [
+        (re.compile(r"^\s*debugger\s*;?\s*$"), "Added JS/TS debugger statement"),
+        (re.compile(r"\bconsole\.log\s*\("), "Added console.log() in non-test code"),
+    ],
+}
 
 SENSITIVE_PATH_PATTERNS = [
     re.compile(r"^\.github/workflows/"),
@@ -138,6 +142,92 @@ SENSITIVE_PATH_PATTERNS = [
     re.compile(r"(^|/)\.env(\.|$)"),
     re.compile(r"(^|/)(migrations|alembic)/"),
 ]
+
+
+LANGUAGE_BY_SUFFIX = {
+    **dict.fromkeys((".py", ".pyi"), "python"),
+    **dict.fromkeys((".sh", ".bash", ".zsh", ".bats"), "shell"),
+    **dict.fromkeys((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"), "javascript"),
+    ".go": "go",
+    ".rs": "rust",
+    ".rb": "ruby",
+}
+DOCUMENT_SUFFIXES = {".md", ".markdown", ".rst", ".adoc", ".txt"}
+QUOTED_TEXT = r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*" """.rstrip()
+SHELL_NONCODE = re.compile(QUOTED_TEXT + r"|(?<!\S)#.*")
+SLASH_NONCODE = re.compile(QUOTED_TEXT + r"|\x60[^\x60]*\x60|(?P<comment>//.*|/\*.*?(?:\*/|$))")
+
+
+def file_language(path: str) -> str:
+    name = PurePosixPath(path).name
+    suffix = PurePosixPath(path).suffix.lower()
+    if name == "Dockerfile" or name.startswith("Dockerfile.") or (
+        path.startswith(".github/workflows/") and suffix in (".yml", ".yaml")
+    ):
+        return "shell"
+    return LANGUAGE_BY_SUFFIX.get(suffix, "")
+
+
+def code_on_line(content: str, language: str) -> Tuple[str, str]:
+    """Blank same-line literals and comments while keeping regex offsets aligned."""
+    comment = ""
+    if language == "python":
+        masked = list(content)
+        try:
+            for token in tokenize.generate_tokens(io.StringIO(content).readline):
+                if token.type in (tokenize.STRING, tokenize.COMMENT):
+                    begin, end = token.start[1], token.end[1]
+                    masked[begin:end] = " " * (end - begin)
+                    if token.type == tokenize.COMMENT:
+                        comment = token.string
+        except (tokenize.TokenError, IndentationError):
+            # A patch may display only part of a logical Python statement.
+            pass
+        return "".join(masked), comment
+    if language in ("shell", "ruby"):
+        return SHELL_NONCODE.sub(lambda match: " " * len(match[0]), content), ""
+    if language in ("javascript", "go", "rust"):
+        comments = [match["comment"] for match in SLASH_NONCODE.finditer(content) if match["comment"]]
+        return SLASH_NONCODE.sub(lambda match: " " * len(match[0]), content), " ".join(comments)
+    return "", ""
+
+
+def python_test_warning(content: str, code: str) -> str:
+    if not (re.match(r"^\s*assert\b", code) or ".assert_" in code):
+        return ""
+    try:
+        tree = ast.parse(content.lstrip())
+    except (SyntaxError, ValueError):
+        return ""
+    for statement in tree.body:
+        expression = statement.test if isinstance(statement, ast.Assert) else None
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Attribute):
+            expression = statement.value
+        if isinstance(expression, ast.Attribute) and MOCK_ASSERTION.fullmatch(expression.attr):
+            return f"Mock assertion '{expression.attr}' referenced without '()'"
+        if not isinstance(statement, ast.Assert):
+            continue
+        if isinstance(expression, ast.Constant) and expression.value is True:
+            return "Added tautological 'assert True' that checks nothing"
+        if isinstance(expression, ast.Tuple) and any(not isinstance(item, ast.Starred) for item in expression.elts):
+            return "Assert checks a non-empty tuple, which is always truthy"
+        if (
+            isinstance(expression, ast.Call) and isinstance(expression.func, ast.Name)
+            and expression.func.id == "all" and len(expression.args) == 1 and not expression.keywords
+        ):
+            argument = expression.args[0]
+            if (isinstance(argument, (ast.List, ast.Tuple)) and not argument.elts) or (
+                isinstance(argument, ast.Dict) and not argument.keys
+            ):
+                return "Vacuous 'assert all([])' on an empty literal"
+    return ""
+
+
+def allowed_prefix(path: str) -> str:
+    relative = path.rstrip("/")
+    if not relative or relative.startswith("/") or "\\" in path or ".." in relative.split("/"):
+        raise ValueError(f"Invalid --allow-path value {path!r}. Use a repository-relative path.")
+    return PurePosixPath(relative).as_posix()
 
 
 def redact_snippet(text: str, max_len: int = 100) -> str:
@@ -327,6 +417,7 @@ def parse_and_audit_diff(
     max_lines: int,
     allow_paths: List[str],
 ) -> Tuple[dict, List[Finding]]:
+    normalized_allows = [allowed_prefix(path) for path in allow_paths]
     findings: List[Finding] = []
     files_seen: dict = {}
     touched_paths: dict = {}
@@ -346,17 +437,24 @@ def parse_and_audit_diff(
             if path:
                 touched_paths[path] = None
 
-        test_file = any(is_test_file(path) for path in (old_path, new_path) if path)
+        old_language = file_language(old_path) if old_path else ""
+        new_language = file_language(new_path) if new_path else ""
+        old_test = bool(old_language and old_path and is_test_file(old_path))
+        new_test = bool(new_language and new_path and is_test_file(new_path))
+        document = PurePosixPath(current_file).suffix.lower() in DOCUMENT_SUFFIXES
         prev_except = None
         for marker, line_num, content, has_cr in changes:
             if marker == "-":
                 total_removed += 1
-                if test_file and ASSERTION_PATTERNS.search(content):
-                    test_assertions_removed[current_file] = test_assertions_removed.get(current_file, 0) + 1
+                if old_test:
+                    code, _ = code_on_line(content, old_language)
+                    if ASSERTION_PATTERNS.search(code):
+                        test_assertions_removed[current_file] = test_assertions_removed.get(current_file, 0) + 1
                 continue
 
-            if marker in (" ", "+"):
-                pass_line = PASS_RE.match(content)
+            code, comment = code_on_line(content, new_language) if marker in (" ", "+") else ("", "")
+            if new_language == "python" and marker in (" ", "+"):
+                pass_line = PASS_RE.match(code)
                 if prev_except and pass_line:
                     exc_line, exc_content, exc_indent, exc_added = prev_except
                     if len(pass_line[1].expandtabs(8)) > exc_indent and (exc_added or marker == "+"):
@@ -366,7 +464,7 @@ def parse_and_audit_diff(
                             "Added multi-line 'except: pass' swallowing errors",
                             redact_snippet(f"{exc_content.strip()} -> pass"),
                         ))
-                exc = EXCEPT_HEADER_RE.match(content)
+                exc = EXCEPT_HEADER_RE.match(code)
                 prev_except = (line_num, content, len(exc[1].expandtabs(8)), marker == "+") if exc else None
             else:
                 prev_except = None
@@ -391,7 +489,7 @@ def parse_and_audit_diff(
                 )
 
             # 2. Unresolved merge conflict markers
-            if CONFLICT_MARKER_RE.match(content):
+            if CONFLICT_MARKER_RE.match(content) and not (document and content.startswith("=======")):
                 findings.append(
                     Finding(
                         severity="CRITICAL",
@@ -419,11 +517,11 @@ def parse_and_audit_diff(
                     break
 
             # 4. Test-skipping cheats & tautological assertions
-            if test_file:
-                if ASSERTION_PATTERNS.search(content):
+            if new_test:
+                if ASSERTION_PATTERNS.search(code):
                     test_assertions_added[current_file] = test_assertions_added.get(current_file, 0) + 1
                 for pat, msg in SKIP_TEST_PATTERNS:
-                    if pat.search(content):
+                    if pat.search(code):
                         findings.append(
                             Finding(
                                 severity="CRITICAL",
@@ -434,23 +532,17 @@ def parse_and_audit_diff(
                                 snippet=redact_snippet(content),
                             )
                         )
-                for pat, msg in TAUTOLOGICAL_ASSERT_PATTERNS:
-                    if pat.search(content):
-                        findings.append(
-                            Finding(
-                                severity="CRITICAL",
-                                rule="TAUTOLOGICAL_TEST_ASSERT",
-                                file=current_file,
-                                line=line_num,
-                                message=msg,
-                                snippet=redact_snippet(content),
-                            )
-                        )
+                warning = python_test_warning(content, code) if new_language == "python" else ""
+                if warning:
+                    findings.append(
+                        Finding("CRITICAL", "TAUTOLOGICAL_TEST_ASSERT", current_file,
+                                line_num, warning, redact_snippet(content))
+                    )
 
             # 4b. Silent Python runtime traps (e.g. urljoin leading "/" wipe)
-            if current_file.endswith(".py"):
+            if new_language == "python":
                 for pat, msg in SILENT_RUNTIME_PATTERNS:
-                    if pat.search(content):
+                    if any(code[match.start():].startswith("urljoin") for match in pat.finditer(content)):
                         findings.append(
                             Finding(
                                 severity="WARNING",
@@ -463,8 +555,8 @@ def parse_and_audit_diff(
                         )
 
             # 5. Error swallowing / exit-code masking
-            for pat, msg in ERROR_MASKING_PATTERNS:
-                if pat.search(content):
+            for pat, msg in ERROR_MASKING_PATTERNS.get(new_language, []):
+                if pat.search(code):
                     findings.append(
                         Finding(
                             severity="CRITICAL",
@@ -478,7 +570,8 @@ def parse_and_audit_diff(
 
             # 6. Linter / type-checker suppressions
             for pat, msg in LINTER_SILENCE_PATTERNS:
-                if pat.search(content):
+                directive = code if new_language == "rust" else comment
+                if pat.search(directive):
                     findings.append(
                         Finding(
                             severity="WARNING",
@@ -490,11 +583,9 @@ def parse_and_audit_diff(
                         )
                     )
 
-            # 7. Debug residue (skip console.log warnings inside test files)
-            for pat, msg in DEBUG_RESIDUE_PATTERNS:
-                if "console.log" in msg and test_file:
-                    continue
-                if pat.search(content):
+            # 7. Debug residue
+            for pat, msg in DEBUG_RESIDUE_PATTERNS.get(new_language, []):
+                if pat.search(code) and not (new_test and "console.log" in msg):
                     findings.append(
                         Finding(
                             severity="WARNING",
@@ -545,10 +636,13 @@ def parse_and_audit_diff(
             )
 
     # Out-of-scope paths (when --allow-path is provided)
-    normalized_allows = [p.removeprefix("./").rstrip("/") for p in allow_paths]
-    if allow_paths:
+    if normalized_allows:
         for fpath in touched_paths:
-            allowed = any(path == "." or fpath == path or fpath.startswith(path + "/") for path in normalized_allows)
+            valid_path = not fpath.startswith("/") and ".." not in fpath.split("/")
+            allowed = valid_path and any(
+                path == "." or fpath == path or fpath.startswith(path + "/")
+                for path in normalized_allows
+            )
             if not allowed:
                 findings.append(
                     Finding(
@@ -682,7 +776,9 @@ def main() -> int:
         default=[],
         help="Restrict edits to this path prefix (repeatable; edits outside are CRITICAL)",
     )
-    parser.add_argument("--strict", action="store_true", help="Exit 1 on WARNING findings as well as CRITICAL")
+    exit_policy = parser.add_mutually_exclusive_group()
+    exit_policy.add_argument("--strict", action="store_true", help="Exit 1 on WARNING findings as well as CRITICAL")
+    exit_policy.add_argument("--report-only", action="store_true", help="Show the verdict but exit 0 for findings")
     parser.add_argument("--json", action="store_true", help="Emit JSON output (alias for --format json)")
     parser.add_argument(
         "--format",
@@ -694,7 +790,7 @@ def main() -> int:
     out_format = "json" if args.json else args.format
 
     try:
-        if args.diff_file:
+        if args.diff_file is not None:
             if args.diff_file == "-":
                 diff_text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
                 scope_label = "stdin unified diff"
@@ -705,16 +801,18 @@ def main() -> int:
         elif args.staged:
             diff_text = run_git_diff(args.repo, "staged", None)
             scope_label = "git diff --cached (staged)"
-        elif args.base:
+        elif args.base is not None:
             diff_text = run_git_diff(args.repo, "base", args.base)
             scope_label = f"git diff {args.base}...HEAD"
-        elif args.commit:
+        elif args.commit is not None:
             diff_text = run_git_diff(args.repo, "commit", args.commit)
             scope_label = f"git show {args.commit} (first parent)"
         else:
             diff_text = run_git_diff(args.repo, "working", None)
             scope_label = "git diff HEAD (working tree)"
         summary, findings = parse_and_audit_diff(diff_text, args.max_files, args.max_lines, args.allow_path)
+        if args.diff_file and diff_text.strip() and not summary["files_changed"]:
+            raise ValueError("Expected a unified diff. No file changes were recognized.")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print(f"[ai-diff-audit] ERROR: {exc}", file=sys.stderr)
         return 2
@@ -732,6 +830,8 @@ def main() -> int:
     else:
         print(format_receipt(scope_label, summary, findings))
 
+    if args.report_only:
+        return 0
     if summary["critical_count"] > 0:
         return 1
     if args.strict and summary["warning_count"] > 0:
