@@ -216,7 +216,7 @@ PY
 echo "[PASS] Test 6: Git paths, full deletion, context, patch input, and line counts"
 
 # Test 7: TAUTOLOGICAL_TEST_ASSERT & SILENT_PATH_JOIN_WIPE + --format github + --version
-bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.3.0"
+bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.4.0"
 
 cat > "${TMP_REPO}/tests/test_calc.py" <<'EOF'
 from src.calc import add
@@ -248,7 +248,7 @@ fi
 echo "${OUT7}" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-assert d["version"] == "1.3.0", d
+assert d["version"] == "1.4.0", d
 rules = {f["rule"] for f in d["findings"]}
 assert "TAUTOLOGICAL_TEST_ASSERT" in rules, rules
 assert "SILENT_PATH_JOIN_WIPE" in rules, rules
@@ -319,5 +319,65 @@ combined = subprocess.run(
 assert combined.returncode == 2 and "Combined diffs are unsupported" in combined.stderr, combined
 PY
 echo "[PASS] Test 8: One-commit audits handle root commits, merge commits, tags, and shallow boundaries"
+
+python3 - "$AUDIT" <<'PY'
+import difflib
+import json
+import subprocess
+import sys
+
+audit = sys.argv[1]
+
+def patch(path, before, after):
+    return "".join(difflib.unified_diff(
+        before.splitlines(keepends=True), after.splitlines(keepends=True),
+        fromfile=f"a/{path}", tofile=f"b/{path}",
+    ))
+
+def check(label, data, expected_rules, *flags, code=0):
+    result = subprocess.run(
+        ["bash", audit, "--diff-file", "-", "--json", *flags],
+        input=data, capture_output=True, text=True,
+    )
+    assert result.returncode == code, (label, result)
+    if code != 2:
+        receipt = json.loads(result.stdout)
+        observed = {f["rule"] for f in receipt["findings"]}
+        assert observed == set(expected_rules), (label, receipt)
+        return receipt
+
+safe_payment = "def test_pay(mock):\n    mock.assert_called_once()\n"
+case_count = 0
+cases = (
+    ("Markdown example", patch("README.md", "", "How to test\n===========\nNever use `pytest || true` in CI.\n"), (), 0),
+    ("Example under a test directory", patch("tests/README.md", "", "pytest.skip('example')\n"), (), 0),
+    ("Quoted Python examples", patch("tests/test_docs.py", "", 'note = "pytest.skip() # noqa"\n# pytest.skip("example")\n'), (), 0),
+    ("Quoted shell example", patch("scripts/demo.sh", "", "echo 'do not use pytest || true' # not set +e\n"), (), 0),
+    ("Shell failure masking", patch("scripts/demo.sh", "", "pytest || true # reproduce the failure\n"), ("ERROR_MASKING",), 1),
+    ("Runtime xfail", patch("tests/test_pay.py", "", "def test_pay():\n    pytest.xfail('unavailable')\n"), ("TEST_SKIP_ADDED",), 1),
+    ("Expected failure decorator", patch("tests/test_pay.py", "", "@unittest.expectedFailure\ndef test_pay():\n    pay()\n"), ("TEST_SKIP_ADDED",), 1),
+    ("False-green tuple assertion", patch("tests/test_pay.py", "", "assert (balance == 42, 'wrong balance')\n"), ("TAUTOLOGICAL_TEST_ASSERT",), 1),
+    ("Mock call became an attribute", patch("tests/test_pay.py", safe_payment, "def test_pay(mock):\n    mock.assert_called_once\n"), ("TAUTOLOGICAL_TEST_ASSERT", "DELETED_TEST_ASSERTIONS"), 1),
+    ("Expected exception removed", patch("tests/test_pay.py", "with pytest.raises(ValueError):\n    pay()\n", "pay()\n"), ("DELETED_TEST_ASSERTIONS",), 1),
+    ("String argument remains a real assertion", patch("tests/test_pay.py", "", "assert all(['hello'])\n"), (), 0),
+    ("Real linter directive", patch("src/api.py", "", "x = compute()  # noqa\n"), ("LINTER_SUPPRESSED",), 0),
+    ("Documentation still counts for scope", patch("docs/guide.md", "", "New text\n"), ("OUT_OF_SCOPE_EDIT",), 1),
+)
+for label, data, rules, code in cases:
+    flags = ("--allow-path", "src",) if label == "Documentation still counts for scope" else ()
+    check(label, data, rules, *flags, code=code)
+    case_count += 1
+
+rename = "diff --git a/src/pay.py b/infra/pay.py\nsimilarity index 100%\nrename from src/pay.py\nrename to infra/pay.py\n"
+receipt = check("Rename crosses scope", rename, ("OUT_OF_SCOPE_EDIT",), "--allow-path", "./src/", code=1)
+assert receipt["findings"][0]["file"] == "infra/pay.py", receipt
+check("Sibling prefix stays outside scope", patch("src.old/settings.py", "", "x = 1\n"),
+      ("OUT_OF_SCOPE_EDIT",), "--allow-path", "src", code=1)
+report = check("Report-only preserves FAIL", cases[4][1], ("ERROR_MASKING",), "--report-only")
+assert report["summary"]["verdict"] == "FAIL", report
+check("Invalid input in report-only", "not a diff\n", (), "--report-only", code=2)
+check("Invalid allow-list prefix", "", (), "--allow-path", "../src", code=2)
+print(f"[PASS] Test 9: {case_count + 5} labeled precision, scope, and exit-policy cases")
+PY
 
 echo "ALL TESTS PASSED"
