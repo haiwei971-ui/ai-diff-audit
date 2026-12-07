@@ -2,7 +2,7 @@
 
 Review changes that can leave CI green after a test is weakened or a file is edited outside the requested scope. Runs locally and in GitHub Actions with Git and Python's standard library.
 
-[![Version](https://img.shields.io/badge/Version-v1.6.0-38bdf8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.6.1-38bdf8.svg)](CHANGELOG.md)
 [![CI](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib-green.svg)](scripts/audit-diff.py)
@@ -84,7 +84,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: haiwei971-ui/ai-diff-audit@v1.6.0
+      - uses: haiwei971-ui/ai-diff-audit@v1.6.1
         id: diff-audit
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
@@ -104,7 +104,7 @@ Add `ai-diff-audit` to `.pre-commit-config.yaml` to audit staged diffs automatic
 ```yaml
 repos:
   - repo: https://github.com/haiwei971-ui/ai-diff-audit
-    rev: v1.6.0
+    rev: v1.6.1
     hooks:
       - id: ai-diff-audit # use ai-diff-audit-strict to fail on warnings too
 ```

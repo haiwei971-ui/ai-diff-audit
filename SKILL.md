@@ -76,7 +76,7 @@ git diff main...HEAD | bash scripts/ai-diff-audit.sh --diff-file -
 - `--ignore-path <GLOB>` — Repeatable. Skip content checks and size limits for generated paths.
 - `--disable-rule <RULE>` — Repeatable. Turn one rule off for this run.
 - `--config <PATH>` / `--no-config` — Choose or skip the repository policy (`.ai-diff-audit.json`, read from the baseline commit by default).
-- `--version` — Print `ai-diff-audit 1.6.0`.
+- `--version` — Print `ai-diff-audit 1.6.1`.
 
 ### Exit Codes
 - `0` — Clean diff (or warnings only when `--strict` is not set).
