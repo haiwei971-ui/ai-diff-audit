@@ -2,7 +2,7 @@
 
 Review changes that can leave CI green after a test is weakened or a file is edited outside the requested scope. Runs locally and in GitHub Actions with Git and Python's standard library.
 
-[![Version](https://img.shields.io/badge/Version-v1.6.1-38bdf8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.6.2-38bdf8.svg)](CHANGELOG.md)
 [![CI](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib-green.svg)](scripts/audit-diff.py)
@@ -84,7 +84,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: haiwei971-ui/ai-diff-audit@v1.6.1
+      - uses: haiwei971-ui/ai-diff-audit@v1.6.2
         id: diff-audit
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
@@ -104,7 +104,7 @@ Add `ai-diff-audit` to `.pre-commit-config.yaml` to audit staged diffs automatic
 ```yaml
 repos:
   - repo: https://github.com/haiwei971-ui/ai-diff-audit
-    rev: v1.6.1
+    rev: v1.6.2
     hooks:
       - id: ai-diff-audit # use ai-diff-audit-strict to fail on warnings too
 ```
@@ -186,7 +186,7 @@ Findings:
 | Rule | Severity | What It Catches (Changed Lines Only) |
 | :--- | :--- | :--- |
 | `TEST_SKIP_ADDED` | `CRITICAL` | `@pytest.mark.skip`, `xfail`, `unittest.skip`, `it.skip`, `xit`, `t.Skip`, `#[ignore]` |
-| `ASSERTION_WEAKENED` | `CRITICAL` | Same assertion count, weaker check: `== 8.17` → `>= 0` / `is not None` / bare truthiness, `assertEqual` → `assertTrue`, `assert_called_once_with` → `assert_called`, `pytest.raises(ValueError)` → `pytest.raises(Exception)`, Jest `toEqual`/`toBe` → `toBeDefined`/`toBeTruthy`/`.not.toBeNull`, testify `Equal` → `NotNil`, Rust `assert_eq!` → `assert!`, compound Python asserts (`and`/`or`), and shell test expressions (`[ ... -eq ... ]`, `[[ ... == ... ]]`, `(( ... ))`) including Python asserts in shell heredocs (`v1.5.0`, compound + shell unreleased) |
+| `ASSERTION_WEAKENED` | `CRITICAL` | Same assertion count, weaker check: `== 8.17` → `>= 0` / `is not None` / bare truthiness, `assertEqual` → `assertTrue`, `assert_called_once_with` → `assert_called`, `pytest.raises(ValueError)` → `pytest.raises(Exception)`, Jest `toEqual`/`toBe` → `toBeDefined`/`toBeTruthy`/`.not.toBeNull`, testify `Equal` → `NotNil`, Rust `assert_eq!` → `assert!`, compound Python asserts (`and`/`or`), shell test expressions (`[ ... -eq ... ]`, `[[ ... == ... ]]`, `(( ... ))`) including Python asserts in shell heredocs, `grep -q` pattern loosening, `[[ == ]]` glob loosening, and file-test primary loosening (`-f`/`-s` → `-e`) (`v1.5.0`, compound + shell in v1.6.1, grep/glob/file-test unreleased) |
 | `DELETED_TEST_ASSERTIONS` | `CRITICAL` | Net-deleted `assert`, `expect(...)`, `assert_eq!`, `t.Error`/`t.Fatal`, including when the whole test file is removed |
 | `TAUTOLOGICAL_TEST_ASSERT` | `CRITICAL` | Fake-green `assert True`, `mock.assert_called*` without `()`, or vacuous `assert all([])` (`v1.2.0`) |
 | `ERROR_MASKING` | `CRITICAL` | `\|\| true`, `; true`, `set +e`, inline/multi-line `except: pass`, empty `catch {}` |
