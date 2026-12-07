@@ -3,6 +3,11 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- `ASSERTION_WEAKENED` now catches compound Python assertions (`assert x == 0 and ...` → `assert x >= 0 and ...`), which the AST classifier previously left unclassified, and shell test expressions (`[ ... -eq ... ]` → `[ ... -ge ... ]`, `[[ ... == ... ]]` → `[[ ... != ... ]]`, `(( ... == ... ))` → `(( ... >= ... ))`), including Python `assert` lines embedded in shell heredocs. Found by the first dogfood run of the action on `ai-verify-guards` (PR #2), where a planted `== 0` → `>= 0` weakening in a bash test suite went unflagged.
+- Regression cases added to Test 10: 5 new weakenings caught, 2 new legitimate edits ignored (17 caught / 8 ignored, up from 12 / 6).
+
 ## [1.6.0] - 2026-12-07
 
 - **Installable zero-dependency Python package (`pyproject.toml` + `ai_diff_audit/`)**: Supports `uvx`, `pipx`, `pip install`, and `python3 -m ai_diff_audit` with `dependencies = []` while keeping `scripts/audit-diff.py` and `scripts/ai-diff-audit.sh` working directly from source.
