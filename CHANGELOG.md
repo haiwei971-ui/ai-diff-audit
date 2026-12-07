@@ -3,6 +3,13 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-07
+
+- **Installable zero-dependency Python package (`pyproject.toml` + `ai_diff_audit/`)**: Supports `uvx`, `pipx`, `pip install`, and `python3 -m ai_diff_audit` with `dependencies = []` while keeping `scripts/audit-diff.py` and `scripts/ai-diff-audit.sh` working directly from source.
+- **Native `pre-commit` integration (`.pre-commit-hooks.yaml`)**: Provides `ai-diff-audit` and `ai-diff-audit-strict` staged-diff hooks.
+- **Markdown & SARIF 2.1.0 outputs**: Added `--format markdown`, `--format sarif`, `--summary-file PATH`, and `--sarif-file PATH` (including inline waiver `suppressions` in SARIF).
+- **Marketplace-ready GitHub Action (`action.yml`)**: Added `branding`, automatic `$GITHUB_STEP_SUMMARY` Markdown report (`write-summary: "true"`), optional `sarif-file` output, and step `outputs` (`verdict`, `critical-count`, `warning-count`, `sarif-file`).
+
 ## [1.5.0] - 2026-12-07
 
 - `ASSERTION_WEAKENED` (`CRITICAL`) flags an exact assertion replaced by a weaker one in the same change block, even when the assertion count stays the same. Covers Python `assert`, unittest, `unittest.mock`, `pytest.raises`, Jest/Vitest, Chai, Go testify, and Rust.

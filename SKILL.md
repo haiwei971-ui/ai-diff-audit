@@ -67,14 +67,16 @@ git diff main...HEAD | bash scripts/ai-diff-audit.sh --diff-file -
 - `--allow-path <PREFIX>` — Repeatable. Any modified file outside the listed prefixes is flagged `CRITICAL` (`OUT_OF_SCOPE_EDIT`).
 - `--strict` — Return exit code `1` on `WARNING` findings as well as `CRITICAL`.
 - `--json` — Emit structured JSON for CI gates or hooks (alias for `--format json`).
-- `--format {text,json,github}` — Emit human receipt (`text`), JSON (`json`), or native GitHub Actions PR annotations (`github`).
+- `--format {text,json,github,markdown,sarif}` — Emit human receipt (`text`), JSON (`json`), GitHub Actions PR annotations (`github`), Markdown report (`markdown`), or SARIF 2.1.0 (`sarif`).
+- `--summary-file <PATH>` — Also append a Markdown summary to `PATH` (e.g. `$GITHUB_STEP_SUMMARY`).
+- `--sarif-file <PATH>` — Also write a SARIF 2.1.0 report to `PATH`.
 - `--commit REF` — Audit one committed change against its first parent.
 - `--report-only` — Report findings without blocking a commit or PR. Input errors still exit 2.
 - `--include-untracked` — With `--working`, also audit files that were never `git add`-ed (otherwise they are listed as `UNTRACKED_FILES`).
 - `--ignore-path <GLOB>` — Repeatable. Skip content checks and size limits for generated paths.
 - `--disable-rule <RULE>` — Repeatable. Turn one rule off for this run.
 - `--config <PATH>` / `--no-config` — Choose or skip the repository policy (`.ai-diff-audit.json`, read from the baseline commit by default).
-- `--version` — Print `ai-diff-audit 1.5.0`.
+- `--version` — Print `ai-diff-audit 1.6.0`.
 
 ### Exit Codes
 - `0` — Clean diff (or warnings only when `--strict` is not set).

@@ -1,0 +1,19 @@
+- id: ai-diff-audit
+  name: AI Diff Audit (staged)
+  description: Read-only Git diff auditor that catches AI coding cheats, weakened assertions, masked errors, secrets, and scope drift.
+  entry: ai-diff-audit
+  args: ["--staged"]
+  language: python
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]
+
+- id: ai-diff-audit-strict
+  name: AI Diff Audit (staged, strict)
+  description: Same as ai-diff-audit, but also fails on WARNING findings (linter suppressions, sensitive files, blast radius).
+  entry: ai-diff-audit
+  args: ["--staged", "--strict"]
+  language: python
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]

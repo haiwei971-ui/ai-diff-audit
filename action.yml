@@ -1,5 +1,9 @@
 name: AI Diff Audit
-description: Review test weakening and out-of-scope edits in a pull request
+description: Review test weakening, masked errors, leaked secrets, and out-of-scope edits in a pull request
+author: Harvey
+branding:
+  icon: shield
+  color: blue
 inputs:
   base-ref:
     description: Base branch or commit available in the checked-out repository
@@ -16,16 +20,40 @@ inputs:
     description: "Gate severity: none (report only), critical, or warning"
     required: false
     default: "none"
+  write-summary:
+    description: "Write a Markdown audit report to the GitHub Actions job summary (true or false)"
+    required: false
+    default: "true"
+  sarif-file:
+    description: Optional path to write a SARIF 2.1.0 report for GitHub Code Scanning
+    required: false
+    default: ""
+outputs:
+  verdict:
+    description: "Audit verdict: PASS, WARN, or FAIL"
+    value: ${{ steps.audit.outputs.verdict }}
+  critical-count:
+    description: Number of CRITICAL findings
+    value: ${{ steps.audit.outputs.critical-count }}
+  warning-count:
+    description: Number of WARNING findings
+    value: ${{ steps.audit.outputs.warning-count }}
+  sarif-file:
+    description: Path to the generated SARIF 2.1.0 file (empty if sarif-file input was not set)
+    value: ${{ steps.audit.outputs.sarif-file }}
 runs:
   using: composite
   steps:
-    - name: Audit the proposed diff
+    - id: audit
+      name: Audit the proposed diff
       shell: bash
       env:
         AUDIT_BASE_REF: ${{ inputs.base-ref }}
         AUDIT_ALLOW_PATHS: ${{ inputs.allow-paths }}
         AUDIT_IGNORE_PATHS: ${{ inputs.ignore-paths }}
         AUDIT_FAIL_ON: ${{ inputs.fail-on }}
+        AUDIT_WRITE_SUMMARY: ${{ inputs.write-summary }}
+        AUDIT_SARIF_FILE: ${{ inputs.sarif-file }}
       run: |
         args=(--base="$AUDIT_BASE_REF" --format github)
         case "$AUDIT_FAIL_ON" in
@@ -37,10 +65,41 @@ runs:
             exit 2
             ;;
         esac
+        case "$AUDIT_WRITE_SUMMARY" in
+          true)
+            [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || args+=(--summary-file="$GITHUB_STEP_SUMMARY")
+            ;;
+          false) ;;
+          *)
+            echo "Invalid write-summary value. Expected true or false." >&2
+            exit 2
+            ;;
+        esac
+        if [[ -n "$AUDIT_SARIF_FILE" ]]; then
+          args+=(--sarif-file="$AUDIT_SARIF_FILE")
+        fi
         while IFS= read -r path; do
           [[ -z "$path" ]] || args+=(--allow-path="$path")
         done <<< "$AUDIT_ALLOW_PATHS"
         while IFS= read -r path; do
           [[ -z "$path" ]] || args+=(--ignore-path="$path")
         done <<< "$AUDIT_IGNORE_PATHS"
-        python3 "$GITHUB_ACTION_PATH/scripts/audit-diff.py" "${args[@]}"
+
+        set +e
+        output="$(python3 "$GITHUB_ACTION_PATH/scripts/audit-diff.py" "${args[@]}")"
+        rc=$?
+        set -e
+        printf '%s\n' "$output"
+
+        if [[ -n "${GITHUB_OUTPUT:-}" && "$rc" -ne 2 ]]; then
+          notice="$(printf '%s\n' "$output" | grep '^::notice title=AI Diff Audit (' | tail -n 1 || true)"
+          if [[ "$notice" =~ ^::notice\ title=AI\ Diff\ Audit\ \(([A-Z]+)\)::.*Critical:\ ([0-9]+),\ Warnings:\ ([0-9]+) ]]; then
+            {
+              echo "verdict=${BASH_REMATCH[1]}"
+              echo "critical-count=${BASH_REMATCH[2]}"
+              echo "warning-count=${BASH_REMATCH[3]}"
+              echo "sarif-file=${AUDIT_SARIF_FILE}"
+            } >> "$GITHUB_OUTPUT"
+          fi
+        fi
+        exit "$rc"

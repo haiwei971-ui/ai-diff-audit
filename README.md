@@ -2,7 +2,7 @@
 
 Review changes that can leave CI green after a test is weakened or a file is edited outside the requested scope. Runs locally and in GitHub Actions with Git and Python's standard library.
 
-[![Version](https://img.shields.io/badge/Version-v1.5.0-38bdf8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.6.0-38bdf8.svg)](CHANGELOG.md)
 [![CI](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib-green.svg)](scripts/audit-diff.py)
@@ -29,7 +29,17 @@ When AI coding agents hit a stubborn test failure or linter error, they often op
 
 ## Quick Start
 
+Install zero-dependency via `uvx` / `pipx` / `pip`, or run directly from a clone:
+
 ```bash
+# Run without cloning (zero runtime dependencies)
+uvx --from git+https://github.com/haiwei971-ui/ai-diff-audit.git ai-diff-audit --staged --report-only
+
+# Or install globally with pipx
+pipx install git+https://github.com/haiwei971-ui/ai-diff-audit.git
+ai-diff-audit --staged --report-only
+
+# Or run directly from source
 git clone https://github.com/haiwei971-ui/ai-diff-audit.git
 python3 ai-diff-audit/scripts/audit-diff.py --repo /path/to/your/repo --staged --report-only
 ```
@@ -74,13 +84,30 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: haiwei971-ui/ai-diff-audit@v1.5.0
+      - uses: haiwei971-ui/ai-diff-audit@v1.6.0
+        id: diff-audit
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
           fail-on: none
+          write-summary: "true"
+          sarif-file: ai-diff-audit.sarif
 ```
 
+The action posts inline PR annotations, writes a Markdown summary card to the GitHub Actions job summary (`write-summary: "true"` by default), optionally writes a SARIF 2.1.0 file for `github/codeql-action/upload-sarif`, and exposes `verdict`, `critical-count`, `warning-count`, and `sarif-file` step outputs.
+
 Use the optional `allow-paths` input for a scope that applies to every PR using the workflow. Enter one repository-relative prefix per line. The action checks both paths of a rename. `ignore-paths` takes one path or glob per line for generated files. A committed `.ai-diff-audit.json` on the base branch is applied automatically (see [Repository Policy](#repository-policy)).
+
+## Pre-Commit Hook
+
+Add `ai-diff-audit` to `.pre-commit-config.yaml` to audit staged diffs automatically before every commit:
+
+```yaml
+repos:
+  - repo: https://github.com/haiwei971-ui/ai-diff-audit
+    rev: v1.6.0
+    hooks:
+      - id: ai-diff-audit # use ai-diff-audit-strict to fail on warnings too
+```
 
 ## CLI Reference
 
@@ -114,6 +141,10 @@ bash ai-diff-audit/scripts/ai-diff-audit.sh --working --include-untracked
 
 # 10. Skip generated files and turn off one rule for this run [NEW in v1.5.0]
 bash ai-diff-audit/scripts/ai-diff-audit.sh --base main --ignore-path 'dist/' --ignore-path '*.pb.go' --disable-rule DEBUG_RESIDUE
+
+# 11. Emit Markdown report or SARIF 2.1.0 for GitHub Code Scanning [NEW in v1.6.0]
+bash ai-diff-audit/scripts/ai-diff-audit.sh --base origin/main --format markdown
+bash ai-diff-audit/scripts/ai-diff-audit.sh --base origin/main --format sarif > ai-diff-audit.sarif
 ```
 
 `--working` covers tracked changes, including staged changes. Untracked files that `.gitignore` does not exclude are listed as an `UNTRACKED_FILES` warning; pass `--include-untracked` to audit their contents too. `--allow-path` matches the exact path or its descendants and checks both ends of a rename. Deletions, binary files, and permission-only changes count toward scope. A truncated hunk returns exit code 2.

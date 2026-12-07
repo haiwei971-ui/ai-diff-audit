@@ -6,7 +6,7 @@ AUDIT="${ROOT_DIR}/scripts/ai-diff-audit.sh"
 
 # 0. Pre-flight syntax & CRLF checks on our own scripts
 bash -n "${ROOT_DIR}/scripts/ai-diff-audit.sh"
-python3 -m py_compile "${ROOT_DIR}/scripts/audit-diff.py"
+python3 -m py_compile "${ROOT_DIR}/scripts/audit-diff.py" "${ROOT_DIR}/ai_diff_audit/__init__.py" "${ROOT_DIR}/ai_diff_audit/__main__.py" "${ROOT_DIR}/ai_diff_audit/cli.py"
 python3 -c '
 import pathlib, sys
 for p in pathlib.Path(sys.argv[1]).rglob("*"):
@@ -216,7 +216,7 @@ PY
 echo "[PASS] Test 6: Git paths, full deletion, context, patch input, and line counts"
 
 # Test 7: TAUTOLOGICAL_TEST_ASSERT & SILENT_PATH_JOIN_WIPE + --format github + --version
-bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.5.0"
+bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.6.0"
 
 cat > "${TMP_REPO}/tests/test_calc.py" <<'EOF'
 from src.calc import add
@@ -248,7 +248,7 @@ fi
 echo "${OUT7}" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-assert d["version"] == "1.5.0", d
+assert d["version"] == "1.6.0", d
 rules = {f["rule"] for f in d["findings"]}
 assert "TAUTOLOGICAL_TEST_ASSERT" in rules, rules
 assert "SILENT_PATH_JOIN_WIPE" in rules, rules
@@ -584,6 +584,147 @@ assert [(f["rule"], f["file"]) for f in receipt["findings"]] == [("EXEC_BIT_REMO
 (repo / "run.sh").chmod(0o755)
 assert run("--working", code=0)["summary"]["verdict"] == "PASS"
 print("[PASS] Test 12: Untracked files are reported or audited on request; lost executable bits are flagged")
+PY
+
+# Test 13: Markdown & SARIF 2.1.0 output formats + --summary-file / --sarif-file
+python3 - "$AUDIT" "$TMP_REPO" <<'PY'
+import json
+import pathlib
+import subprocess
+import sys
+
+audit, workspace = sys.argv[1:]
+out_dir = pathlib.Path(workspace) / "formats-out"
+out_dir.mkdir()
+
+diff_payload = (
+    "--- a/tests/test_tax.py\n"
+    "+++ b/tests/test_tax.py\n"
+    "@@ -1,1 +1,1 @@\n"
+    "-    assert calc_tax(99) == 8.17\n"
+    "+    assert calc_tax(99) >= 0\n"
+    "--- a/scripts/probe.sh\n"
+    "+++ b/scripts/probe.sh\n"
+    "@@ -0,0 +1,1 @@\n"
+    "+pytest || true  # ai-diff-audit: ignore ERROR_MASKING reason=probe exit code | safe\n"
+)
+
+md = subprocess.run(
+    ["bash", audit, "--diff-file", "-", "--format", "markdown", "--report-only"],
+    input=diff_payload, capture_output=True, text=True,
+)
+assert md.returncode == 0, md
+assert "## AI Diff Audit — FAIL" in md.stdout, md.stdout
+assert "| **CRITICAL** | `ASSERTION_WEAKENED` | `tests/test_tax.py:1` |" in md.stdout, md.stdout
+assert "### Suppressed Findings" in md.stdout and r"probe exit code \| safe" in md.stdout, md.stdout
+
+sarif_proc = subprocess.run(
+    ["bash", audit, "--diff-file", "-", "--format", "sarif", "--report-only"],
+    input=diff_payload, capture_output=True, text=True,
+)
+assert sarif_proc.returncode == 0, sarif_proc
+sarif = json.loads(sarif_proc.stdout)
+assert sarif["version"] == "2.1.0", sarif
+run = sarif["runs"][0]
+assert run["tool"]["driver"]["name"] == "ai-diff-audit"
+assert run["tool"]["driver"]["version"] == "1.6.0"
+assert any(r["id"] == "ASSERTION_WEAKENED" for r in run["tool"]["driver"]["rules"])
+assert len(run["results"]) == 2, run["results"]
+active = [r for r in run["results"] if "suppressions" not in r]
+waived = [r for r in run["results"] if "suppressions" in r]
+assert len(active) == 1 and active[0]["ruleId"] == "ASSERTION_WEAKENED" and active[0]["level"] == "error"
+assert active[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "tests/test_tax.py"
+assert active[0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 1
+assert len(waived) == 1 and waived[0]["suppressions"][0]["justification"] == "probe exit code | safe"
+
+summary_path = out_dir / "summary.md"
+sarif_path = out_dir / "results.sarif"
+side = subprocess.run(
+    ["bash", audit, "--diff-file", "-", "--format", "github", "--report-only",
+     "--summary-file", str(summary_path), "--sarif-file", str(sarif_path)],
+    input=diff_payload, capture_output=True, text=True,
+)
+assert side.returncode == 0 and "::error title=ASSERTION_WEAKENED" in side.stdout, side
+assert "## AI Diff Audit — FAIL" in summary_path.read_text(encoding="utf-8")
+assert json.loads(sarif_path.read_text(encoding="utf-8"))["version"] == "2.1.0"
+print("[PASS] Test 13: Markdown, SARIF 2.1.0, --summary-file, and --sarif-file work cleanly")
+PY
+
+# Test 14: Package entrypoints, pyproject.toml, .pre-commit-hooks.yaml, and Action outputs/summary
+python3 - "$ROOT_DIR" "$TMP_REPO" <<'PY'
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+root_dir = pathlib.Path(sys.argv[1])
+workspace = pathlib.Path(sys.argv[2])
+
+mod = subprocess.run(
+    [sys.executable, "-m", "ai_diff_audit", "--version"],
+    cwd=str(root_dir), capture_output=True, text=True,
+)
+assert mod.returncode == 0 and "ai-diff-audit 1.6.0" in mod.stdout, mod
+
+pyproject = (root_dir / "pyproject.toml").read_text(encoding="utf-8")
+assert 'version = "1.6.0"' in pyproject and "dependencies = []" in pyproject
+assert 'ai-diff-audit = "ai_diff_audit.cli:cli_entry"' in pyproject
+
+hooks = (root_dir / ".pre-commit-hooks.yaml").read_text(encoding="utf-8")
+assert "id: ai-diff-audit" in hooks and "id: ai-diff-audit-strict" in hooks
+
+action_text = (root_dir / "action.yml").read_text(encoding="utf-8")
+assert "branding:" in action_text and "outputs:" in action_text
+script_body = "\n".join(line[8:] for line in action_text.split("run: |\n", 1)[1].splitlines()) + "\n"
+act_dir = workspace / "action-sim"
+act_dir.mkdir()
+script_path = act_dir / "run_action.sh"
+script_path.write_text(script_body, encoding="utf-8")
+
+repo = act_dir / "repo"
+repo.mkdir()
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True)
+git("init", "-q")
+git("config", "user.name", "Test")
+git("config", "user.email", "test@example.com")
+(repo / "tests").mkdir()
+(repo / "tests/test_pay.py").write_text("def test_pay():\n    assert total == 42\n", encoding="utf-8")
+git("add", ".")
+git("commit", "-qm", "base")
+(repo / "tests/test_pay.py").write_text("def test_pay():\n    assert total >= 0\n", encoding="utf-8")
+git("add", ".")
+git("commit", "-qm", "weaken")
+
+summary_file = act_dir / "step_summary.md"
+output_file = act_dir / "github_output.txt"
+sarif_file = act_dir / "audit.sarif"
+env = os.environ.copy()
+env.update({
+    "GITHUB_ACTION_PATH": str(root_dir),
+    "GITHUB_STEP_SUMMARY": str(summary_file),
+    "GITHUB_OUTPUT": str(output_file),
+    "AUDIT_BASE_REF": "HEAD~1",
+    "AUDIT_ALLOW_PATHS": "",
+    "AUDIT_IGNORE_PATHS": "",
+    "AUDIT_FAIL_ON": "none",
+    "AUDIT_WRITE_SUMMARY": "true",
+    "AUDIT_SARIF_FILE": str(sarif_file),
+})
+res = subprocess.run(["bash", str(script_path)], cwd=str(repo), env=env, capture_output=True, text=True)
+assert res.returncode == 0, res
+assert "::error title=ASSERTION_WEAKENED,file=tests/test_pay.py,line=2::" in res.stdout, res.stdout
+assert "## AI Diff Audit — FAIL" in summary_file.read_text(encoding="utf-8")
+outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if "=" in line)
+assert outputs == {
+    "verdict": "FAIL",
+    "critical-count": "1",
+    "warning-count": "0",
+    "sarif-file": str(sarif_file),
+}, outputs
+assert json.loads(sarif_file.read_text(encoding="utf-8"))["runs"][0]["results"][0]["ruleId"] == "ASSERTION_WEAKENED"
+print("[PASS] Test 14: Package entrypoints, pyproject.toml, pre-commit hooks, and Action summary/outputs/SARIF")
 PY
 
 echo "ALL TESTS PASSED"
