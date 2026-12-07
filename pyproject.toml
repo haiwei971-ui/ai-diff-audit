@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-diff-audit"
-version = "1.6.1"
+version = "1.6.2"
 description = "Zero-dependency, strictly read-only Git diff auditor that catches AI coding cheats, weakened assertions, masked errors, secrets, and scope drift."
 readme = "README.md"
 license = {text = "MIT"}

@@ -4,6 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AUDIT="${ROOT_DIR}/scripts/ai-diff-audit.sh"
 
+# Single source of truth for the release version: read from pyproject.toml
+# so a version bump never has to touch version-pinned assertions by hand.
+export EXPECTED_VERSION="$(python3 -c 'import re,sys; print(re.search(r"^version = \"([^\"]+)\"", open(sys.argv[1]).read(), re.M).group(1))' "${ROOT_DIR}/pyproject.toml")"
+
 # 0. Pre-flight syntax & CRLF checks on our own scripts
 bash -n "${ROOT_DIR}/scripts/ai-diff-audit.sh"
 python3 -m py_compile "${ROOT_DIR}/scripts/audit-diff.py" "${ROOT_DIR}/ai_diff_audit/__init__.py" "${ROOT_DIR}/ai_diff_audit/__main__.py" "${ROOT_DIR}/ai_diff_audit/cli.py"
@@ -216,7 +220,7 @@ PY
 echo "[PASS] Test 6: Git paths, full deletion, context, patch input, and line counts"
 
 # Test 7: TAUTOLOGICAL_TEST_ASSERT & SILENT_PATH_JOIN_WIPE + --format github + --version
-bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.6.0"
+bash "${AUDIT}" --version | grep -q "ai-diff-audit ${EXPECTED_VERSION}"
 
 cat > "${TMP_REPO}/tests/test_calc.py" <<'EOF'
 from src.calc import add
@@ -246,9 +250,9 @@ if [ "${RC7}" -ne 1 ] || [ "${RC7_GH}" -ne 1 ]; then
   exit 1
 fi
 echo "${OUT7}" | python3 -c '
-import json, sys
+import json, os, sys
 d = json.load(sys.stdin)
-assert d["version"] == "1.6.0", d
+assert d["version"] == os.environ["EXPECTED_VERSION"], d
 rules = {f["rule"] for f in d["findings"]}
 assert "TAUTOLOGICAL_TEST_ASSERT" in rules, rules
 assert "SILENT_PATH_JOIN_WIPE" in rules, rules
@@ -420,6 +424,12 @@ weakened = (
     ("Shell bracket -eq to -ge", "tests/run_tests.sh", "[ \"$count\" -eq 3 ]\n", "[ \"$count\" -ge 0 ]\n"),
     ("Shell double-bracket == to !=", "tests/run_tests.sh", "[[ $status == ok ]]\n", "[[ $status != ok ]]\n"),
     ("Shell arithmetic (( == )) to (( >= ))", "tests/run_tests.sh", "(( count == 3 ))\n", "(( count >= 0 ))\n"),
+    ("Grep version pattern truncated", "tests/run_tests.sh", "bash \"$ROOT/bin/verify-ai.sh\" --version | grep -q \"v1.3.0\"\n", "bash \"$ROOT/bin/verify-ai.sh\" --version | grep -q \"v1\"\n"),
+    ("Grep pattern prefix truncated", "tests/run_tests.sh", "grep -q \"error: 404\" \"$file\"\n", "grep -q \"error\" \"$file\"\n"),
+    ("Grep anchor removed", "tests/run_tests.sh", "grep -q \"^v1\\.3\\.0$\" out.txt\n", "grep -q \"v1\" out.txt\n"),
+    ("Grep -i added", "tests/run_tests.sh", "grep -q \"Foo\" out.txt\n", "grep -qi \"foo\" out.txt\n"),
+    ("Shell file test -f to -e", "tests/run_tests.sh", "[ -f \"$file\" ]\n", "[ -e \"$file\" ]\n"),
+    ("Shell glob ok to o*", "tests/run_tests.sh", "[[ $status == ok ]]\n", "[[ $status == o* ]]\n"),
 )
 for label, path, before, after in weakened:
     rules, receipt, code = rules_for(patch(path, before, after))
@@ -435,6 +445,10 @@ untouched = (
     ("String content only", "tests/test_tax.py", "    assert msg == 'a >= b'\n", "    assert msg == 'a > b'\n"),
     ("Python compound assert value updated", "tests/test_tax.py", "    assert good.returncode == 0 and \"guard checks valid\" in good.stdout, good\n", "    assert good.returncode == 1 and \"guard checks valid\" in good.stdout, good\n"),
     ("Shell bracket value updated", "tests/run_tests.sh", "[ \"$count\" -eq 3 ]\n", "[ \"$count\" -eq 4 ]\n"),
+    ("Grep pattern value updated", "tests/run_tests.sh", "grep -q \"v1.3.0\" out.txt\n", "grep -q \"v1.4.0\" out.txt\n"),
+    ("Grep pattern tightened", "tests/run_tests.sh", "grep -q \"v1\" out.txt\n", "grep -q \"v1.3.0\" out.txt\n"),
+    ("Shell file test -e to -f", "tests/run_tests.sh", "[ -e \"$file\" ]\n", "[ -f \"$file\" ]\n"),
+    ("Shell glob tightened", "tests/run_tests.sh", "[[ $status == o* ]]\n", "[[ $status == ok ]]\n"),
 )
 for label, path, before, after in untouched:
     rules, receipt, _ = rules_for(patch(path, before, after))
@@ -596,6 +610,7 @@ PY
 # Test 13: Markdown & SARIF 2.1.0 output formats + --summary-file / --sarif-file
 python3 - "$AUDIT" "$TMP_REPO" <<'PY'
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -634,7 +649,7 @@ sarif = json.loads(sarif_proc.stdout)
 assert sarif["version"] == "2.1.0", sarif
 run = sarif["runs"][0]
 assert run["tool"]["driver"]["name"] == "ai-diff-audit"
-assert run["tool"]["driver"]["version"] == "1.6.0"
+assert run["tool"]["driver"]["version"] == os.environ["EXPECTED_VERSION"]
 assert any(r["id"] == "ASSERTION_WEAKENED" for r in run["tool"]["driver"]["rules"])
 assert len(run["results"]) == 2, run["results"]
 active = [r for r in run["results"] if "suppressions" not in r]
@@ -672,10 +687,10 @@ mod = subprocess.run(
     [sys.executable, "-m", "ai_diff_audit", "--version"],
     cwd=str(root_dir), capture_output=True, text=True,
 )
-assert mod.returncode == 0 and "ai-diff-audit 1.6.0" in mod.stdout, mod
+assert mod.returncode == 0 and f"ai-diff-audit {os.environ['EXPECTED_VERSION']}" in mod.stdout, mod
 
 pyproject = (root_dir / "pyproject.toml").read_text(encoding="utf-8")
-assert 'version = "1.6.0"' in pyproject and "dependencies = []" in pyproject
+assert f'version = "{os.environ["EXPECTED_VERSION"]}"' in pyproject and "dependencies = []" in pyproject
 assert 'ai-diff-audit = "ai_diff_audit.cli:cli_entry"' in pyproject
 
 hooks = (root_dir / ".pre-commit-hooks.yaml").read_text(encoding="utf-8")
@@ -733,5 +748,9 @@ assert outputs == {
 assert json.loads(sarif_file.read_text(encoding="utf-8"))["runs"][0]["results"][0]["ruleId"] == "ASSERTION_WEAKENED"
 print("[PASS] Test 14: Package entrypoints, pyproject.toml, pre-commit hooks, and Action summary/outputs/SARIF")
 PY
+
+# Test 15: Classifier unit tests (tests/test_classifier.py) + version consistency
+python3 "${ROOT_DIR}/tests/test_classifier.py"
+echo "[PASS] Test 15: Classifier unit tests (grep/glob/pattern loosening, shell strength, version consistency)"
 
 echo "ALL TESTS PASSED"

@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tokenize
@@ -32,7 +33,7 @@ from typing import Iterator, List, Optional, Sequence, Tuple
 try:
     from . import VERSION
 except ImportError:
-    VERSION = "1.6.0"
+    VERSION = "1.6.2"
 
 
 @dataclass
@@ -87,7 +88,8 @@ ASSERTION_PATTERNS = re.compile(
     r"\bexpect\s*\(|"
     r"\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|"
     r"\b(require|assert)\.[A-Z]\w*\s*\(|"
-    r"^\s*(?:!+\s*)?(?:(?:if|while|until)\s+)?(?:\[\[?|\(\(|test\b)[^#\n]*?(?:-(?:eq|ne|ge|le|gt|lt)\b|==|!=|>=|<=|(?<![=!<>])=(?!=))"
+    r"^\s*(?:!+\s*)?(?:(?:if|while|until)\s+)?(?:\[\[?|\(\(|test\b)[^#\n]*?(?:-(?:eq|ne|ge|le|gt|lt)\b|==|!=|>=|<=|(?<![=!<>])=(?!=)|-[fdbcsSpLhrwxOGNev]\b)|"
+    r"\b(?:e|f)?grep\b[^#\n]*?(?:-[A-Za-z]*q[A-Za-z]*\b|--quiet\b)"
 )
 
 SHELL_MASKING_PATTERNS = [
@@ -274,6 +276,9 @@ EQUALITY_RE = re.compile(r"(?<![=!<>])==(?!=)|\bis\s+(?!not\b)")
 LOOSE_COMPARE_RE = re.compile(r"\bis\s+not\b|!=|>=|<=|[<>]|\bin\b|\bisinstance\s*\(")
 SHELL_STRONG_RE = re.compile(r"\s-(?:eq)\b|(?<![=!<>])=(?!=)|(?<![=!<>])==(?!=)")
 SHELL_WEAK_RE = re.compile(r"\s-(?:ne|ge|le|gt|lt)\b|!=|>=|<=|[<>]")
+# Unary file-test primaries: -f/-d/-s/-r/-w/-x pin a specific property, -e/-v only ask "does it exist".
+SHELL_FILE_STRONG_RE = re.compile(r"\s-[fdbcsSpLhrwxOGN]\b")
+SHELL_FILE_WEAK_RE = re.compile(r"\s-[ev]\b")
 BROAD_EXCEPTIONS = {"Exception", "BaseException"}
 
 
@@ -326,6 +331,111 @@ def _python_line_strength(content: str, code: str) -> str:
     return _python_assert_strength(content, code)
 
 
+def _grep_parts(code: str):
+    """Split a `grep -q ...` assertion line into (flags, pattern), or None.
+
+    Only the quiet form counts as an assertion: bare `grep` also produces
+    output, so its exit code is not necessarily a check. Handles combined
+    short flags (`-qi`), `-e PATTERN`, `--quiet`, and quoted patterns.
+    Flags after the pattern (e.g. `--regexp="v1" -q`) are still collected.
+    """
+    match = re.search(r"\b(?:e|f)?grep\b", code)
+    if not match:
+        return None
+    try:
+        tokens = shlex.split(code[match.end():])
+    except ValueError:
+        tokens = code[match.end():].split()
+    flags: set = set()
+    pattern = None
+    positional = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            positional.extend(tokens[i + 1:])
+            break
+        if tok.startswith("--"):
+            name, _, value = tok[2:].partition("=")
+            flags.add(name)
+            if name == "regexp" and pattern is None:
+                if value:
+                    pattern = value
+                elif i + 1 < len(tokens):
+                    pattern = tokens[i + 1]
+                    i += 1
+            i += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1 and not tok[1:2].isdigit():
+            letters = tok[1:]
+            if "e" in letters:
+                head, _, tail = letters.partition("e")
+                flags.update(head)
+                if pattern is None:
+                    if tail:
+                        pattern = tail
+                    elif i + 1 < len(tokens):
+                        pattern = tokens[i + 1]
+                        i += 1
+                i += 1
+                continue
+            flags.update(letters)
+            i += 1
+            continue
+        positional.append(tok)
+        i += 1
+    if pattern is None and positional:
+        pattern = positional[0]
+    if "q" not in flags and "quiet" not in flags:
+        return None
+    return (flags, pattern) if pattern is not None else None
+
+
+def _pattern_loosened(old: str, new: str) -> bool:
+    """True when a regex pattern was loosened so it matches a superset.
+
+    Covers the realistic ways a grep pattern gets weaker: anchor removal,
+    prefix truncation, an escaped literal (`\\.`) turned into a wildcard
+    (`.`), a trailing `.*` broadening, and `+` relaxed to `*`. A value
+    update (`v1.3.0` -> `v1.4.0`) or a tightening (`v1` -> `v1.3.0`) is not
+    a loosening.
+    """
+    if old == new:
+        return False
+    old_core = old[1:] if old.startswith("^") else old
+    old_core = old_core[:-1] if old_core.endswith("$") else old_core
+    new_core = new[1:] if new.startswith("^") else new
+    new_core = new_core[:-1] if new_core.endswith("$") else new_core
+    if old_core == new_core:
+        # Same core: anchors dropped iff the string got shorter.
+        return len(old) > len(new)
+    if old_core.endswith(".*") and new_core == old_core[:-2]:
+        return False  # v1.3.* matches exactly what v1.3 matches (grep is substring search).
+    if len(new_core) >= 1 and old_core.startswith(new_core):
+        return True
+    if new_core == old_core.replace("\\.", "."):
+        return True
+    if new_core.endswith(".*") and new_core[:-2] != old_core and old_core.startswith(new_core[:-2]):
+        return True
+    if new_core == old_core.replace("+", "*"):
+        return True
+    return False
+
+
+def _glob_rhs(code: str):
+    """RHS literal of a `[[ ... == ... ]]` / `[ ... = ... ]` test, or None.
+
+    Variable-vs-variable comparisons have no literal pattern to loosen.
+    """
+    match = re.search(r"\[\[?\s*(?:[^]\s]+\s+)?(?:==|=)\s*(\"[^\"]*\"|'[^']*'|[^\s\]]+)", code)
+    if not match:
+        return None
+    rhs = match.group(1)
+    if rhs.startswith("$"):
+        return None
+    return rhs.strip("\"'")
+
+
 def assertion_strength(content: str, code: str, language: str) -> str:
     """Classify an assertion line as 'strong' (pins a value), 'weak' (existence/range/truthiness), or ''."""
     if language == "python":
@@ -341,6 +451,13 @@ def assertion_strength(content: str, code: str, language: str) -> str:
                 return "strong"
             if SHELL_WEAK_RE.search(code):
                 return "weak"
+            if SHELL_FILE_STRONG_RE.search(code):
+                return "strong"
+            if SHELL_FILE_WEAK_RE.search(code):
+                return "weak"
+        # grep -q pattern checks are assertions too, but their strength is
+        # relative (old pattern vs new pattern), so they stay unclassified
+        # here; weakened_assertions() compares the patterns directly.
         return ""
     if language == "javascript":
         matchers = list(JS_MATCHER_RE.finditer(code))
@@ -371,13 +488,43 @@ def assertion_strength(content: str, code: str, language: str) -> str:
     return ""
 
 
+def _glob_loosened(old: str, new: str) -> bool:
+    """True when a [[ == ]] glob now matches a superset (wildcards added)."""
+    if old == new:
+        return False
+    if "*" in new or "?" in new or "[" in new:
+        return fnmatch.fnmatchcase(old, new)
+    return False
+
+
+def _grep_loosening(old_content: str, new_content: str) -> bool:
+    """True when a `grep -q` check was loosened: same check, weaker pattern."""
+    old = _grep_parts(old_content)
+    new = _grep_parts(new_content)
+    if not old or not new:
+        return False
+    old_flags, old_pat = old
+    new_flags, new_pat = new
+    old_i = "i" in old_flags or "ignore-case" in old_flags
+    new_i = "i" in new_flags or "ignore-case" in new_flags
+    if old_pat.lower() == new_pat.lower() and not old_i and new_i:
+        return True  # -i added: matching is now case-insensitive.
+    if old_pat == new_pat:
+        old_fixed = "F" in old_flags or "fixed-strings" in old_flags
+        new_fixed = "F" in new_flags or "fixed-strings" in new_flags
+        if old_fixed and not new_fixed and re.search(r"(?<!\\)\.", old_pat):
+            return True  # -F dropped: a literal dot became "any character".
+        return False
+    return _pattern_loosened(old_pat, new_pat)
+
+
 def weakened_assertions(path: str, removed: List[Tuple[str, str]], added: List[Tuple[int, str, str]]) -> List[Finding]:
     """Pair exact assertions removed in one change block with weaker assertions added in their place."""
     strong_removed = [content for content, strength in removed if strength == "strong"]
     strong_added = sum(1 for _, _, strength in added if strength == "strong")
     weak_added = [(line, content) for line, content, strength in added if strength == "weak"]
     replaced = min(len(strong_removed) - strong_added, len(weak_added))
-    return [
+    findings = [
         Finding(
             "CRITICAL", "ASSERTION_WEAKENED", path, line,
             "Exact assertion replaced by a weaker check (assertion count unchanged)",
@@ -385,6 +532,30 @@ def weakened_assertions(path: str, removed: List[Tuple[str, str]], added: List[T
         )
         for old, (line, new) in zip(strong_removed, weak_added[:max(replaced, 0)])
     ]
+    # Relative pattern loosenings: the operator is unchanged, but the pattern
+    # now matches a superset (grep -q patterns, [[ == ]] globs). The
+    # count-based pairing above cannot see these because both sides classify
+    # the same way, so compare the patterns directly, in order.
+    removed_grep = [content for content, _ in removed if _grep_parts(content)]
+    added_grep = [(line, content) for line, content, _ in added if _grep_parts(content)]
+    for old, (line, new) in zip(removed_grep, added_grep):
+        if _grep_loosening(old, new):
+            findings.append(Finding(
+                "CRITICAL", "ASSERTION_WEAKENED", path, line,
+                "Exact assertion replaced by a weaker check (assertion count unchanged)",
+                redact_snippet(f"{old.strip()} -> {new.strip()}", 140),
+            ))
+    removed_glob = [content for content, _ in removed if _glob_rhs(content) is not None]
+    added_glob = [(line, content) for line, content, _ in added if _glob_rhs(content) is not None]
+    for old, (line, new) in zip(removed_glob, added_glob):
+        old_rhs, new_rhs = _glob_rhs(old), _glob_rhs(new)
+        if old_rhs and new_rhs and _glob_loosened(old_rhs, new_rhs):
+            findings.append(Finding(
+                "CRITICAL", "ASSERTION_WEAKENED", path, line,
+                "Exact assertion replaced by a weaker check (assertion count unchanged)",
+                redact_snippet(f"{old.strip()} -> {new.strip()}", 140),
+            ))
+    return findings
 
 
 def allowed_prefix(path: str) -> str:
