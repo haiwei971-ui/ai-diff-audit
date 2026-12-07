@@ -45,6 +45,16 @@ python3 ai-diff-audit/scripts/audit-diff.py --diff-file - --report-only <<'PATCH
 +    mock_send.assert_called_once
 PATCH
 ```
+The report excerpt below shows both findings from removing `()` from `assert_called_once`.
+
+```text
+Verdict    : FAIL (critical: 2, warnings: 0)
+Assertions : +0 / -1 in test files
+
+Findings:
+  1. [CRITICAL] TAUTOLOGICAL_TEST_ASSERT @ tests/test_payment.py:2
+  2. [CRITICAL] DELETED_TEST_ASSERTIONS @ tests/test_payment.py
+```
 
 ## GitHub Actions
 
