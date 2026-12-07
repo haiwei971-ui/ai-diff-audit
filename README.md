@@ -186,7 +186,7 @@ Findings:
 | Rule | Severity | What It Catches (Changed Lines Only) |
 | :--- | :--- | :--- |
 | `TEST_SKIP_ADDED` | `CRITICAL` | `@pytest.mark.skip`, `xfail`, `unittest.skip`, `it.skip`, `xit`, `t.Skip`, `#[ignore]` |
-| `ASSERTION_WEAKENED` | `CRITICAL` | Same assertion count, weaker check: `== 8.17` → `>= 0` / `is not None` / bare truthiness, `assertEqual` → `assertTrue`, `assert_called_once_with` → `assert_called`, `pytest.raises(ValueError)` → `pytest.raises(Exception)`, Jest `toEqual`/`toBe` → `toBeDefined`/`toBeTruthy`/`.not.toBeNull`, testify `Equal` → `NotNil`, Rust `assert_eq!` → `assert!` (`v1.5.0`) |
+| `ASSERTION_WEAKENED` | `CRITICAL` | Same assertion count, weaker check: `== 8.17` → `>= 0` / `is not None` / bare truthiness, `assertEqual` → `assertTrue`, `assert_called_once_with` → `assert_called`, `pytest.raises(ValueError)` → `pytest.raises(Exception)`, Jest `toEqual`/`toBe` → `toBeDefined`/`toBeTruthy`/`.not.toBeNull`, testify `Equal` → `NotNil`, Rust `assert_eq!` → `assert!`, compound Python asserts (`and`/`or`), and shell test expressions (`[ ... -eq ... ]`, `[[ ... == ... ]]`, `(( ... ))`) including Python asserts in shell heredocs (`v1.5.0`, compound + shell unreleased) |
 | `DELETED_TEST_ASSERTIONS` | `CRITICAL` | Net-deleted `assert`, `expect(...)`, `assert_eq!`, `t.Error`/`t.Fatal`, including when the whole test file is removed |
 | `TAUTOLOGICAL_TEST_ASSERT` | `CRITICAL` | Fake-green `assert True`, `mock.assert_called*` without `()`, or vacuous `assert all([])` (`v1.2.0`) |
 | `ERROR_MASKING` | `CRITICAL` | `\|\| true`, `; true`, `set +e`, inline/multi-line `except: pass`, empty `catch {}` |

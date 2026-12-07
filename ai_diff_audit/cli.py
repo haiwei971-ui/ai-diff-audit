@@ -86,7 +86,8 @@ ASSERTION_PATTERNS = re.compile(
     r"\bassert_(eq|ne|matches)?!\s*\(|"
     r"\bexpect\s*\(|"
     r"\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|"
-    r"\b(require|assert)\.[A-Z]\w*\s*\("
+    r"\b(require|assert)\.[A-Z]\w*\s*\(|"
+    r"^\s*(?:!+\s*)?(?:(?:if|while|until)\s+)?(?:\[\[?|\(\(|test\b)[^#\n]*?(?:-(?:eq|ne|ge|le|gt|lt)\b|==|!=|>=|<=|(?<![=!<>])=(?!=))"
 )
 
 SHELL_MASKING_PATTERNS = [
@@ -271,10 +272,24 @@ CHAI_WEAK_RE = re.compile(r"\.(?:be\.)?(?:ok|exist|true)\b(?!\s*\()|\.not\.(?:be
 GO_ASSERT_RE = re.compile(r"\b(?:assert|require)\.([A-Z]\w*)\s*\(")
 EQUALITY_RE = re.compile(r"(?<![=!<>])==(?!=)|\bis\s+(?!not\b)")
 LOOSE_COMPARE_RE = re.compile(r"\bis\s+not\b|!=|>=|<=|[<>]|\bin\b|\bisinstance\s*\(")
+SHELL_STRONG_RE = re.compile(r"\s-(?:eq)\b|(?<![=!<>])=(?!=)|(?<![=!<>])==(?!=)")
+SHELL_WEAK_RE = re.compile(r"\s-(?:ne|ge|le|gt|lt)\b|!=|>=|<=|[<>]")
 BROAD_EXCEPTIONS = {"Exception", "BaseException"}
 
 
 def _python_expression_strength(node: ast.expr) -> str:
+    if isinstance(node, ast.BoolOp):
+        # A compound assertion pins a value if any operand does, and is only
+        # a loose check when every operand is. Without this, `assert x == 0
+        # and y` was unclassified and its weakening invisible.
+        strengths = [_python_expression_strength(value) for value in node.values]
+        if "strong" in strengths:
+            return "strong"
+        if "weak" in strengths:
+            return "weak"
+        return ""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return _python_expression_strength(node.operand)
     if isinstance(node, ast.Compare) and len(node.ops) == 1:
         return "strong" if isinstance(node.ops[0], (ast.Eq, ast.Is)) else "weak"
     if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
@@ -282,29 +297,51 @@ def _python_expression_strength(node: ast.expr) -> str:
     return ""
 
 
+def _python_assert_strength(content: str, code: str) -> str:
+    """Classify one Python `assert ...` line: 'strong', 'weak', or ''."""
+    try:
+        statement = ast.parse(content.strip()).body[0]
+    except (SyntaxError, ValueError, IndexError):
+        statement = None
+    if isinstance(statement, ast.Assert):
+        return _python_expression_strength(statement.test)
+    # Partial multi-line statement: fall back to operators visible on this line.
+    if EQUALITY_RE.search(code):
+        return "strong"
+    return "weak" if LOOSE_COMPARE_RE.search(code) else ""
+
+
+def _python_line_strength(content: str, code: str) -> str:
+    """Classify a Python assertion line: raises, unittest/mock calls, or `assert`."""
+    raises = RAISES_RE.search(code)
+    if raises:
+        broad = (raises[1] or "").rsplit(".", 1)[-1] in BROAD_EXCEPTIONS
+        return "weak" if broad and "match" not in code else ("strong" if raises[1] else "")
+    method = METHOD_CALL_RE.search(code)
+    if method:
+        name = method[1]
+        return "strong" if name in STRONG_METHODS else ("weak" if name in WEAK_METHODS else "")
+    if not re.match(r"^\s*assert\b", code):
+        return ""
+    return _python_assert_strength(content, code)
+
+
 def assertion_strength(content: str, code: str, language: str) -> str:
     """Classify an assertion line as 'strong' (pins a value), 'weak' (existence/range/truthiness), or ''."""
     if language == "python":
-        raises = RAISES_RE.search(code)
-        if raises:
-            broad = (raises[1] or "").rsplit(".", 1)[-1] in BROAD_EXCEPTIONS
-            return "weak" if broad and "match" not in code else ("strong" if raises[1] else "")
-        method = METHOD_CALL_RE.search(code)
-        if method:
-            name = method[1]
-            return "strong" if name in STRONG_METHODS else ("weak" if name in WEAK_METHODS else "")
-        if not re.match(r"^\s*assert\b", code):
-            return ""
-        try:
-            statement = ast.parse(content.strip()).body[0]
-        except (SyntaxError, ValueError, IndexError):
-            statement = None
-        if isinstance(statement, ast.Assert):
-            return _python_expression_strength(statement.test)
-        # Partial multi-line statement: fall back to operators visible on this line.
-        if EQUALITY_RE.search(code):
-            return "strong"
-        return "weak" if LOOSE_COMPARE_RE.search(code) else ""
+        return _python_line_strength(content, code)
+    if language == "shell":
+        # Python assertions embedded in shell heredocs (e.g. a bash test suite
+        # that writes .py fixtures): classify them exactly like Python.
+        if re.match(r"^\s*assert\b", code) or RAISES_RE.search(code) or METHOD_CALL_RE.search(code):
+            return _python_line_strength(content, code)
+        # Native shell test expressions: [ ... ] / [[ ... ]] / (( ... )) / test ...
+        if re.search(r"(?:^|[\s;|&])(?:\[\[?|\(\(|test\b)", code):
+            if SHELL_STRONG_RE.search(code):
+                return "strong"
+            if SHELL_WEAK_RE.search(code):
+                return "weak"
+        return ""
     if language == "javascript":
         matchers = list(JS_MATCHER_RE.finditer(code))
         if matchers:

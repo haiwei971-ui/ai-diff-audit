@@ -415,6 +415,11 @@ weakened = (
     ("Jest toBe to not.toBeNull", "src/tax.test.ts", "  expect(total).toBe(3);\n", "  expect(total).not.toBeNull();\n"),
     ("Go testify Equal to NotNil", "tax_test.go", "\tassert.Equal(t, 817, got)\n", "\tassert.NotNil(t, got)\n"),
     ("Rust assert_eq to assert", "tests/tax.rs", "    assert_eq!(tax(99), 817);\n", "    assert!(tax(99) > 0);\n"),
+    ("Python compound assert exact to range", "tests/test_tax.py", "    assert good.returncode == 0 and \"guard checks valid\" in good.stdout, good\n", "    assert good.returncode >= 0 and \"guard checks valid\" in good.stdout, good\n"),
+    ("Shell heredoc Python assert exact to range", "tests/run_tests.sh", "assert good.returncode == 0 and \"guard checks valid\" in good.stdout, good\n", "assert good.returncode >= 0 and \"guard checks valid\" in good.stdout, good\n"),
+    ("Shell bracket -eq to -ge", "tests/run_tests.sh", "[ \"$count\" -eq 3 ]\n", "[ \"$count\" -ge 0 ]\n"),
+    ("Shell double-bracket == to !=", "tests/run_tests.sh", "[[ $status == ok ]]\n", "[[ $status != ok ]]\n"),
+    ("Shell arithmetic (( == )) to (( >= ))", "tests/run_tests.sh", "(( count == 3 ))\n", "(( count >= 0 ))\n"),
 )
 for label, path, before, after in weakened:
     rules, receipt, code = rules_for(patch(path, before, after))
@@ -428,6 +433,8 @@ untouched = (
     ("Weak to weak", "src/tax.test.ts", "  expect(x).toBeTruthy();\n", "  expect(x).toBeDefined();\n"),
     ("Not a test file", "src/tax.py", "    assert total == 42\n", "    assert total\n"),
     ("String content only", "tests/test_tax.py", "    assert msg == 'a >= b'\n", "    assert msg == 'a > b'\n"),
+    ("Python compound assert value updated", "tests/test_tax.py", "    assert good.returncode == 0 and \"guard checks valid\" in good.stdout, good\n", "    assert good.returncode == 1 and \"guard checks valid\" in good.stdout, good\n"),
+    ("Shell bracket value updated", "tests/run_tests.sh", "[ \"$count\" -eq 3 ]\n", "[ \"$count\" -eq 4 ]\n"),
 )
 for label, path, before, after in untouched:
     rules, receipt, _ = rules_for(patch(path, before, after))
