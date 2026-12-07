@@ -3,6 +3,15 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-07
+
+- `ASSERTION_WEAKENED` (`CRITICAL`) flags an exact assertion replaced by a weaker one in the same change block, even when the assertion count stays the same. Covers Python `assert`, unittest, `unittest.mock`, `pytest.raises`, Jest/Vitest, Chai, Go testify, and Rust.
+- Optional `.ai-diff-audit.json` policy with `max_files`, `max_lines`, `allow_paths`, `ignore_paths`, and per-rule `off`/`warning`/`critical`. The policy is read from the baseline commit, so a change cannot relax its own audit. Invalid policies exit 2.
+- New CLI flags: `--ignore-path`, `--disable-rule`, `--config`, `--no-config`, and `--include-untracked`.
+- Inline waivers (`# ai-diff-audit: ignore RULE reason=...`) for line-level heuristics. Waived findings stay visible in every output format. Secrets, conflict markers, and file-level rules cannot be waived inline.
+- `UNTRACKED_FILES`, `EXEC_BIT_REMOVED`, `AUDIT_POLICY_CHANGED`, and `INVALID_SUPPRESSION` warnings.
+- The GitHub Action gains an `ignore-paths` input. JSON output adds `policy` and `suppressed`.
+
 ## [1.4.0] - 2026-12-06
 
 - Scope code heuristics by file type and skip matches inside same-line code examples and comments. Documentation still counts toward path and size policy.

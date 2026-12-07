@@ -216,7 +216,7 @@ PY
 echo "[PASS] Test 6: Git paths, full deletion, context, patch input, and line counts"
 
 # Test 7: TAUTOLOGICAL_TEST_ASSERT & SILENT_PATH_JOIN_WIPE + --format github + --version
-bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.4.0"
+bash "${AUDIT}" --version | grep -q "ai-diff-audit 1.5.0"
 
 cat > "${TMP_REPO}/tests/test_calc.py" <<'EOF'
 from src.calc import add
@@ -248,7 +248,7 @@ fi
 echo "${OUT7}" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-assert d["version"] == "1.4.0", d
+assert d["version"] == "1.5.0", d
 rules = {f["rule"] for f in d["findings"]}
 assert "TAUTOLOGICAL_TEST_ASSERT" in rules, rules
 assert "SILENT_PATH_JOIN_WIPE" in rules, rules
@@ -378,6 +378,212 @@ assert report["summary"]["verdict"] == "FAIL", report
 check("Invalid input in report-only", "not a diff\n", (), "--report-only", code=2)
 check("Invalid allow-list prefix", "", (), "--allow-path", "../src", code=2)
 print(f"[PASS] Test 9: {case_count + 5} labeled precision, scope, and exit-policy cases")
+PY
+
+# Test 10: ASSERTION_WEAKENED catches same-count weakening across languages without flagging real edits
+python3 - "$AUDIT" <<'PY'
+import difflib
+import json
+import subprocess
+import sys
+
+audit = sys.argv[1]
+
+def patch(path, before, after):
+    return "".join(difflib.unified_diff(
+        before.splitlines(keepends=True), after.splitlines(keepends=True),
+        fromfile=f"a/{path}", tofile=f"b/{path}",
+    ))
+
+def rules_for(data):
+    result = subprocess.run([sys.executable, audit.replace("ai-diff-audit.sh", "audit-diff.py"),
+                             "--diff-file", "-", "--json"], input=data, capture_output=True, text=True)
+    assert result.returncode in (0, 1), result
+    receipt = json.loads(result.stdout)
+    return [f["rule"] for f in receipt["findings"]], receipt, result.returncode
+
+weakened = (
+    ("Python exact value to range", "tests/test_tax.py", "def test_tax():\n    assert calc_tax(99) == 8.17\n", "def test_tax():\n    assert calc_tax(99) >= 0\n"),
+    ("Python equality to not None", "tests/test_tax.py", "    assert res == expected\n", "    assert res is not None\n"),
+    ("Python equality to truthiness", "tests/test_tax.py", "    assert total == 42\n", "    assert total\n"),
+    ("Partial multi-line assert", "tests/test_tax.py", "    assert result == {\n        'a': 1,\n    }\n", "    assert result is not None\n        \n    \n"),
+    ("unittest assertEqual to assertTrue", "tests/test_tax.py", "        self.assertEqual(total, 42)\n", "        self.assertTrue(total)\n"),
+    ("Mock call arguments dropped", "tests/test_tax.py", "    send.assert_called_once_with('a@b.c')\n", "    send.assert_called()\n"),
+    ("Specific exception widened", "tests/test_tax.py", "    with pytest.raises(ValueError):\n        pay()\n", "    with pytest.raises(Exception):\n        pay()\n"),
+    ("Jest toEqual to toBeDefined", "src/tax.test.ts", "  expect(tax(99)).toEqual(8.17);\n", "  expect(tax(99)).toBeDefined();\n"),
+    ("Jest toThrow message dropped", "src/tax.test.ts", "  expect(run).toThrow('bad input');\n", "  expect(run).toThrow();\n"),
+    ("Jest toBe to not.toBeNull", "src/tax.test.ts", "  expect(total).toBe(3);\n", "  expect(total).not.toBeNull();\n"),
+    ("Go testify Equal to NotNil", "tax_test.go", "\tassert.Equal(t, 817, got)\n", "\tassert.NotNil(t, got)\n"),
+    ("Rust assert_eq to assert", "tests/tax.rs", "    assert_eq!(tax(99), 817);\n", "    assert!(tax(99) > 0);\n"),
+)
+for label, path, before, after in weakened:
+    rules, receipt, code = rules_for(patch(path, before, after))
+    assert rules == ["ASSERTION_WEAKENED"], (label, receipt)
+    assert code == 1 and " -> " in receipt["findings"][0]["snippet"], (label, receipt)
+
+untouched = (
+    ("Expected value updated", "tests/test_tax.py", "    assert calc_tax(99) == 8.17\n", "    assert calc_tax(99) == 8.18\n"),
+    ("Range tightened to equality", "tests/test_tax.py", "    assert total >= 0\n", "    assert total == 42\n"),
+    ("Weak check kept beside exact check", "tests/test_tax.py", "    assert total == 42\n", "    assert total is not None\n    assert total == 42\n"),
+    ("Weak to weak", "src/tax.test.ts", "  expect(x).toBeTruthy();\n", "  expect(x).toBeDefined();\n"),
+    ("Not a test file", "src/tax.py", "    assert total == 42\n", "    assert total\n"),
+    ("String content only", "tests/test_tax.py", "    assert msg == 'a >= b'\n", "    assert msg == 'a > b'\n"),
+)
+for label, path, before, after in untouched:
+    rules, receipt, _ = rules_for(patch(path, before, after))
+    assert "ASSERTION_WEAKENED" not in rules, (label, receipt)
+print(f"[PASS] Test 10: ASSERTION_WEAKENED caught {len(weakened)} weakenings and ignored {len(untouched)} legitimate edits")
+PY
+
+# Test 11: Baseline policy file, CLI overrides, inline waivers, and policy edits
+python3 - "$AUDIT" "$TMP_REPO" <<'PY'
+import json
+import pathlib
+import subprocess
+import sys
+
+audit, workspace = sys.argv[1:]
+TOKEN = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWx12"
+repo = pathlib.Path(workspace) / "policy-repo"
+repo.mkdir()
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True)
+
+def run(*args, code=None, data=None):
+    result = subprocess.run(["bash", audit, "--repo", str(repo), *args], input=data,
+                            capture_output=True, text=True)
+    if code is not None:
+        assert result.returncode == code, (args, result)
+    return result
+
+def audit_json(*args, code=None):
+    return json.loads(run("--json", *args, code=code).stdout)
+
+git("init", "-q")
+git("config", "user.name", "Test")
+git("config", "user.email", "test@example.com")
+(repo / "src").mkdir()
+(repo / "dist").mkdir()
+(repo / "scripts").mkdir()
+(repo / "src/app.js").write_text("export const run = () => 1;\n")
+(repo / "dist/bundle.js").write_text("// built\n")
+(repo / "scripts/ci.sh").write_text("#!/usr/bin/env bash\npytest\n")
+policy = {"max_files": 1, "ignore_paths": ["dist/"], "rules": {"DEBUG_RESIDUE": "off"}}
+(repo / ".ai-diff-audit.json").write_text(json.dumps(policy))
+git("add", ".")
+git("commit", "-qm", "init")
+
+# Baseline policy: console.log is off, dist/ is skipped for content and size.
+(repo / "src/app.js").write_text("export const run = () => { console.log('x'); return 1; };\n")
+(repo / "dist/bundle.js").write_text("debugger;\nconsole.log('built')\n")
+receipt = audit_json("--working", code=0)
+assert receipt["summary"]["verdict"] == "PASS", receipt
+assert receipt["summary"]["disabled_count"] == 1 and receipt["summary"]["ignored_files"] == ["dist/bundle.js"], receipt
+assert receipt["policy"]["source"] == ".ai-diff-audit.json @ HEAD", receipt
+assert "Policy     : .ai-diff-audit.json @ HEAD" in run("--working", code=0).stdout
+assert {f["rule"] for f in audit_json("--working", "--no-config", code=0)["findings"]} == {"DEBUG_RESIDUE"}
+assert {f["rule"] for f in audit_json("--working", "--max-files", "0", code=0)["findings"]} == {"BLAST_RADIUS_FILES"}
+
+# The change under review cannot loosen its own audit.
+(repo / ".ai-diff-audit.json").write_text(json.dumps({"rules": {"ERROR_MASKING": "off"}}))
+(repo / "scripts/ci.sh").write_text("#!/usr/bin/env bash\npytest || true\n")
+receipt = audit_json("--working", code=1)
+assert {f["rule"] for f in receipt["findings"]} == {"ERROR_MASKING", "AUDIT_POLICY_CHANGED", "BLAST_RADIUS_FILES"}, receipt
+git("add", ".")
+git("commit", "-qm", "loosen policy")
+assert {f["rule"] for f in audit_json("--commit", "HEAD", code=1)["findings"]} >= {"ERROR_MASKING", "AUDIT_POLICY_CHANGED"}
+explicit = repo.parent / "explicit-policy.json"
+explicit.write_text(json.dumps({"rules": {"ERROR_MASKING": "warning", "AUDIT_POLICY_CHANGED": "warning"}}))
+receipt = audit_json("--commit", "HEAD", "--config", str(explicit), code=0)
+assert receipt["summary"]["verdict"] == "WARN", receipt
+
+# Invalid policies fail closed with exit 2.
+for bad in ({"rule": {}}, {"rules": {"NOPE": "off"}}, {"rules": {"AUDIT_POLICY_CHANGED": "off"}},
+            {"max_files": "10"}, {"ignore_paths": ["../x"]}):
+    explicit.write_text(json.dumps(bad))
+    assert "ERROR" in run("--working", "--config", str(explicit), code=2).stderr, bad
+assert "Unknown rule" in run("--working", "--disable-rule", "NOPE", code=2).stderr
+
+# Inline waivers need a known rule and a reason; they stay visible in every format.
+def diff(path, body):
+    lines = body.splitlines()
+    return f"--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines)
+
+waived = diff("scripts/probe.sh", "pytest || true  # ai-diff-audit: ignore ERROR_MASKING reason=probe exit code only")
+receipt = json.loads(run("--diff-file", "-", "--json", data=waived, code=0).stdout)
+assert receipt["summary"]["verdict"] == "PASS" and receipt["summary"]["suppressed_count"] == 1, receipt
+assert receipt["suppressed"][0]["reason"] == "probe exit code only", receipt
+text = run("--diff-file", "-", data=waived, code=0).stdout
+assert "Suppressed : 1 finding(s)" in text and "reason: probe exit code only" in text, text
+assert "::notice title=Suppressed ERROR_MASKING" in run("--diff-file", "-", "--format", "github", data=waived, code=0).stdout
+
+above = diff("src/cleanup.py", "try:\n    close()\n# ai-diff-audit: ignore ERROR_MASKING reason=best-effort cleanup\nexcept OSError:\n    pass")
+assert json.loads(run("--diff-file", "-", "--json", data=above, code=0).stdout)["summary"]["suppressed_count"] == 1
+
+for body, expected in (
+    ("pytest || true  # ai-diff-audit: ignore ERROR_MASKING", {"ERROR_MASKING", "INVALID_SUPPRESSION"}),
+    ("pytest || true  # ai-diff-audit: ignore EVERYTHING reason=x", {"ERROR_MASKING", "INVALID_SUPPRESSION"}),
+    ("KEY=" + TOKEN + "  # ai-diff-audit: ignore LEAKED_SECRET reason=test", {"LEAKED_SECRET", "INVALID_SUPPRESSION"}),
+):
+    receipt = json.loads(run("--diff-file", "-", "--json", data=diff("scripts/x.sh", body), code=1).stdout)
+    assert {f["rule"] for f in receipt["findings"]} == expected, receipt
+    assert receipt["summary"]["suppressed_count"] == 0, receipt
+quoted = diff("tests/test_docs.py", 'NOTE = "# ai-diff-audit: ignore EVERYTHING"')
+assert json.loads(run("--diff-file", "-", "--json", data=quoted, code=0).stdout)["findings"] == []
+print("[PASS] Test 11: Baseline policy, CLI overrides, fail-closed config, and auditable inline waivers")
+PY
+
+# Test 12: Untracked files and lost executable bits
+python3 - "$AUDIT" "$TMP_REPO" <<'PY'
+import json
+import pathlib
+import subprocess
+import sys
+
+audit, workspace = sys.argv[1:]
+TOKEN = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWx12"
+repo = pathlib.Path(workspace) / "untracked-repo"
+repo.mkdir()
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True)
+
+def run(*args, code):
+    result = subprocess.run(["bash", audit, "--repo", str(repo), "--json", *args], capture_output=True, text=True)
+    assert result.returncode == code, (args, result)
+    return json.loads(result.stdout) if code != 2 else result.stderr
+
+git("init", "-q")
+git("config", "user.name", "Test")
+git("config", "user.email", "test@example.com")
+(repo / ".gitignore").write_text("build/\n")
+(repo / "run.sh").write_text("#!/usr/bin/env bash\necho ok\n")
+(repo / "run.sh").chmod(0o755)
+git("add", ".")
+git("commit", "-qm", "init")
+
+(repo / "build").mkdir()
+(repo / "build/out.txt").write_text("ignored\n")
+(repo / "config.env").write_text(f"TOKEN={TOKEN}\n")
+receipt = run("--working", code=0)
+assert [f["rule"] for f in receipt["findings"]] == ["UNTRACKED_FILES"], receipt
+assert receipt["summary"]["untracked_files"] == ["config.env"], receipt
+assert receipt["summary"]["verdict"] == "WARN", receipt
+run("--working", "--strict", code=1)
+receipt = run("--working", "--include-untracked", code=1)
+assert [f["rule"] for f in receipt["findings"]] == ["LEAKED_SECRET"], receipt
+assert receipt["summary"]["files"] == ["config.env"] and "untracked" in receipt["scope"], receipt
+assert TOKEN not in json.dumps(receipt)
+assert "--include-untracked" in run("--staged", "--include-untracked", code=2)
+(repo / "config.env").unlink()
+
+(repo / "run.sh").chmod(0o644)
+receipt = run("--working", code=0)
+assert [(f["rule"], f["file"]) for f in receipt["findings"]] == [("EXEC_BIT_REMOVED", "run.sh")], receipt
+(repo / "run.sh").chmod(0o755)
+assert run("--working", code=0)["summary"]["verdict"] == "PASS"
+print("[PASS] Test 12: Untracked files are reported or audited on request; lost executable bits are flagged")
 PY
 
 echo "ALL TESTS PASSED"

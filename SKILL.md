@@ -3,7 +3,7 @@ name: ai-diff-audit
 description: >-
   Read-only Git diff auditor for AI coding agents (Claude Code, Cursor, Codex, Copilot).
   Use before committing or opening a PR to catch AI diff cheats: skipped tests, deleted
-  test assertions, swallowed exceptions, '|| true' exit-code masking, silenced linters,
+  or weakened test assertions, swallowed exceptions, '|| true' exit-code masking, silenced linters,
   leaked secrets, debug residue, hidden CRLF endings, and out-of-scope blast-radius drift.
 ---
 
@@ -11,7 +11,7 @@ description: >-
 
 Run a deterministic, zero-dependency, strictly read-only audit on your `git diff` before committing, pushing, or claiming a PR is ready for review.
 
-> Built & maintained by **Harvey | Tech Builder** (`@lxy71` on X · [harveyi.com](https://harveyi.com) · [GitHub](https://github.com/haiwei971-ui)).
+> Built & maintained by **Harvey | AI Code Verification** (`@lxy71` on X · [harveyi.com](https://harveyi.com) · [GitHub](https://github.com/haiwei971-ui)).
 
 ---
 
@@ -20,6 +20,7 @@ Run a deterministic, zero-dependency, strictly read-only audit on your `git diff
 When AI coding agents hit a stubborn test or type error, they sometimes optimize for a green exit code instead of a real fix:
 - Adding `@pytest.mark.skip`, `it.skip(...)`, `t.Skip()`, or `#[ignore]`
 - Quietly deleting `assert` / `expect(...)` lines from test files
+- Weakening an assertion while keeping the count, e.g. `== 8.17` → `>= 0` or `toEqual(x)` → `toBeDefined()`
 - Swallowing failures with `except: pass`, empty `catch {}`, or `|| true`
 - Silencing checks with `# type: ignore`, `# noqa`, `// @ts-ignore`, or `eslint-disable`
 - Drifting outside the requested module into lockfiles, CI workflows, or unrelated directories
@@ -69,7 +70,11 @@ git diff main...HEAD | bash scripts/ai-diff-audit.sh --diff-file -
 - `--format {text,json,github}` — Emit human receipt (`text`), JSON (`json`), or native GitHub Actions PR annotations (`github`).
 - `--commit REF` — Audit one committed change against its first parent.
 - `--report-only` — Report findings without blocking a commit or PR. Input errors still exit 2.
-- `--version` — Print `ai-diff-audit 1.4.0`.
+- `--include-untracked` — With `--working`, also audit files that were never `git add`-ed (otherwise they are listed as `UNTRACKED_FILES`).
+- `--ignore-path <GLOB>` — Repeatable. Skip content checks and size limits for generated paths.
+- `--disable-rule <RULE>` — Repeatable. Turn one rule off for this run.
+- `--config <PATH>` / `--no-config` — Choose or skip the repository policy (`.ai-diff-audit.json`, read from the baseline commit by default).
+- `--version` — Print `ai-diff-audit 1.5.0`.
 
 ### Exit Codes
 - `0` — Clean diff (or warnings only when `--strict` is not set).
@@ -84,6 +89,7 @@ When reporting task completion after running this skill, include the raw `AI DIF
 1. Exact audit scope (`--staged`, `--working`, `--base main`, or `--commit REF`).
 2. Blast radius (`files_changed`, `+added / -removed` lines) and test assertion delta (`+added / -removed` assertions).
 3. Confirmation that `critical: 0` (and explicit explanation for any remaining warnings such as lockfile updates or intentional suppressions).
+4. Every entry under `Suppressed`, with its reason. Do not add an `ai-diff-audit: ignore` waiver or edit `.ai-diff-audit.json` to make a finding disappear unless the user approved it.
 
 See `references/cheat-patterns-cheatsheet.md` for the full rule catalog.
 

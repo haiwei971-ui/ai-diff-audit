@@ -6,16 +6,18 @@ Catches the quiet ways coding agents make diffs look green:
   1. Test cheating (added skip/xfail/ignore markers or net-deleted assertions in test files)
   2. Swallowed errors & masked exit codes (`|| true`, `set +e`, empty `except: pass`, empty `catch {}`)
   3. Silenced linters / type checks (`# type: ignore`, `# noqa`, `@ts-ignore`, `eslint-disable`)
-  4. Blast-radius drift (too many files/lines, sensitive infra/lockfile edits, out-of-scope paths)
-  5. Leaked secrets, unresolved merge conflict markers, hidden CRLF, and debug residue
+  4. Weakened assertions (`== 8.17` replaced by `>= 0`, `toEqual` by `toBeDefined`) at the same count
+  5. Blast-radius drift (too many files/lines, sensitive infra/lockfile edits, out-of-scope paths)
+  6. Leaked secrets, unresolved merge conflict markers, hidden CRLF, lost exec bits, and debug residue
 
-Built by Harvey | Tech Builder (@lxy71 · https://harveyi.com)
+Built by Harvey | AI Code Verification (@lxy71 · https://harveyi.com)
 License: MIT
 """
 
 import argparse
 import ast
 import codecs
+import fnmatch
 import io
 import json
 import os
@@ -23,11 +25,11 @@ import re
 import subprocess
 import sys
 import tokenize
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from pathlib import PurePosixPath
-from typing import Iterator, List, Optional, Tuple
+from typing import Iterator, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 
 @dataclass
@@ -185,7 +187,8 @@ def code_on_line(content: str, language: str) -> Tuple[str, str]:
             pass
         return "".join(masked), comment
     if language in ("shell", "ruby"):
-        return SHELL_NONCODE.sub(lambda match: " " * len(match[0]), content), ""
+        comments = [match[0] for match in SHELL_NONCODE.finditer(content) if match[0].startswith("#")]
+        return SHELL_NONCODE.sub(lambda match: " " * len(match[0]), content), " ".join(comments)
     if language in ("javascript", "go", "rust"):
         comments = [match["comment"] for match in SLASH_NONCODE.finditer(content) if match["comment"]]
         return SLASH_NONCODE.sub(lambda match: " " * len(match[0]), content), " ".join(comments)
@@ -221,6 +224,127 @@ def python_test_warning(content: str, code: str) -> str:
             ):
                 return "Vacuous 'assert all([])' on an empty literal"
     return ""
+
+
+# --- Assertion strength (used to catch "same count, weaker check" edits) ---
+
+STRONG_METHODS = {
+    # unittest
+    "assertEqual", "assertEquals", "assertListEqual", "assertDictEqual", "assertTupleEqual",
+    "assertSetEqual", "assertSequenceEqual", "assertMultiLineEqual", "assertCountEqual",
+    "assertIs", "assertIsNone", "assertAlmostEqual", "assertRaisesRegex", "assertWarnsRegex", "assertRegex",
+    # unittest.mock
+    "assert_called_once", "assert_called_once_with", "assert_called_with", "assert_awaited_once",
+    "assert_awaited_once_with", "assert_awaited_with", "assert_has_calls", "assert_has_awaits",
+    "assert_any_call", "assert_any_await",
+}
+WEAK_METHODS = {
+    "assertTrue", "assertIsNotNone", "assertIsInstance", "assertNotEqual", "assertNotEquals",
+    "assertGreater", "assertGreaterEqual", "assertLess", "assertLessEqual", "assertIn",
+    "assert_called", "assert_awaited",
+}
+STRONG_JS_MATCHERS = {
+    "toBe", "toEqual", "toStrictEqual", "toMatchObject", "toHaveBeenCalledWith", "toHaveBeenLastCalledWith",
+    "toHaveBeenNthCalledWith", "toHaveBeenCalledTimes", "toHaveReturnedWith", "toThrow", "toThrowError",
+    "toHaveLength", "toMatch", "toContainEqual", "toBeNull", "toBeUndefined", "toBeCloseTo",
+}
+WEAK_JS_MATCHERS = {
+    "toBeDefined", "toBeTruthy", "toBeFalsy", "toBeGreaterThan", "toBeGreaterThanOrEqual",
+    "toBeLessThan", "toBeLessThanOrEqual", "toHaveBeenCalled", "toBeInstanceOf", "toContain",
+}
+STRONG_GO_ASSERTS = {
+    "Equal", "Equalf", "EqualValues", "EqualValuesf", "Exactly", "ElementsMatch", "JSONEq", "YAMLEq",
+    "EqualError", "EqualErrorf", "ErrorIs", "ErrorAs", "ErrorContains", "Len", "Same",
+}
+WEAK_GO_ASSERTS = {
+    "NotNil", "NotEmpty", "True", "Truef", "Greater", "GreaterOrEqual", "Less", "LessOrEqual",
+    "Positive", "Negative", "Contains", "NotZero", "Error", "Errorf", "IsType", "Implements", "NotEqual",
+}
+METHOD_CALL_RE = re.compile(r"\.(assert\w+)\s*\(")
+RAISES_RE = re.compile(r"\b(?:pytest\.raises|assertRaises)\s*\(\s*(\w+(?:\.\w+)*)?")
+JS_MATCHER_RE = re.compile(r"\.((?:not|resolves|rejects)\.)*(to[A-Z]\w*)\s*\(")
+CHAI_STRONG_RE = re.compile(r"\.(?:deep\.)?(?:equal|equals|eql|members)\s*\(")
+CHAI_WEAK_RE = re.compile(r"\.(?:be\.)?(?:ok|exist|true)\b(?!\s*\()|\.not\.(?:be\.)?(?:null|undefined)\b")
+GO_ASSERT_RE = re.compile(r"\b(?:assert|require)\.([A-Z]\w*)\s*\(")
+EQUALITY_RE = re.compile(r"(?<![=!<>])==(?!=)|\bis\s+(?!not\b)")
+LOOSE_COMPARE_RE = re.compile(r"\bis\s+not\b|!=|>=|<=|[<>]|\bin\b|\bisinstance\s*\(")
+BROAD_EXCEPTIONS = {"Exception", "BaseException"}
+
+
+def _python_expression_strength(node: ast.expr) -> str:
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        return "strong" if isinstance(node.ops[0], (ast.Eq, ast.Is)) else "weak"
+    if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
+        return "weak"  # Truthiness or predicate checks, e.g. `assert result`, `assert isinstance(x, int)`.
+    return ""
+
+
+def assertion_strength(content: str, code: str, language: str) -> str:
+    """Classify an assertion line as 'strong' (pins a value), 'weak' (existence/range/truthiness), or ''."""
+    if language == "python":
+        raises = RAISES_RE.search(code)
+        if raises:
+            broad = (raises[1] or "").rsplit(".", 1)[-1] in BROAD_EXCEPTIONS
+            return "weak" if broad and "match" not in code else ("strong" if raises[1] else "")
+        method = METHOD_CALL_RE.search(code)
+        if method:
+            name = method[1]
+            return "strong" if name in STRONG_METHODS else ("weak" if name in WEAK_METHODS else "")
+        if not re.match(r"^\s*assert\b", code):
+            return ""
+        try:
+            statement = ast.parse(content.strip()).body[0]
+        except (SyntaxError, ValueError, IndexError):
+            statement = None
+        if isinstance(statement, ast.Assert):
+            return _python_expression_strength(statement.test)
+        # Partial multi-line statement: fall back to operators visible on this line.
+        if EQUALITY_RE.search(code):
+            return "strong"
+        return "weak" if LOOSE_COMPARE_RE.search(code) else ""
+    if language == "javascript":
+        matchers = list(JS_MATCHER_RE.finditer(code))
+        if matchers:
+            match = matchers[-1]
+            name, empty_args = match[2], content[match.end():].lstrip().startswith(")")
+            if ".not." in match[0]:
+                return "weak"
+            if name in ("toThrow", "toThrowError") and empty_args:
+                return "weak"
+            return "strong" if name in STRONG_JS_MATCHERS else ("weak" if name in WEAK_JS_MATCHERS else "")
+        if CHAI_STRONG_RE.search(code):
+            return "strong"
+        return "weak" if CHAI_WEAK_RE.search(code) else ""
+    if language == "go":
+        match = GO_ASSERT_RE.search(code)
+        if match:
+            name = match[1]
+            return "strong" if name in STRONG_GO_ASSERTS else ("weak" if name in WEAK_GO_ASSERTS else "")
+        return ""
+    if language == "rust":
+        if re.search(r"\bassert_eq!\s*\(", code):
+            return "strong"
+        if re.search(r"\bassert_ne!\s*\(", code):
+            return "weak"
+        if re.search(r"\bassert!\s*\(", code):
+            return "strong" if EQUALITY_RE.search(code) else "weak"
+    return ""
+
+
+def weakened_assertions(path: str, removed: List[Tuple[str, str]], added: List[Tuple[int, str, str]]) -> List[Finding]:
+    """Pair exact assertions removed in one change block with weaker assertions added in their place."""
+    strong_removed = [content for content, strength in removed if strength == "strong"]
+    strong_added = sum(1 for _, _, strength in added if strength == "strong")
+    weak_added = [(line, content) for line, content, strength in added if strength == "weak"]
+    replaced = min(len(strong_removed) - strong_added, len(weak_added))
+    return [
+        Finding(
+            "CRITICAL", "ASSERTION_WEAKENED", path, line,
+            "Exact assertion replaced by a weaker check (assertion count unchanged)",
+            redact_snippet(f"{old.strip()} -> {new.strip()}", 140),
+        )
+        for old, (line, new) in zip(strong_removed, weak_added[:max(replaced, 0)])
+    ]
 
 
 def allowed_prefix(path: str) -> str:
@@ -346,9 +470,13 @@ def git_header_paths(raw: str) -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
-def diff_sections(diff_text: str) -> Iterator[Tuple[Optional[str], Optional[str], List[Tuple[str, int, str, bool]]]]:
+Section = Tuple[Optional[str], Optional[str], List[Tuple[str, int, str, bool]], Tuple[str, str]]
+
+
+def diff_sections(diff_text: str) -> Iterator[Section]:
     old_path = new_path = None
     changes = []
+    modes = ("", "")
     old_left = new_left = new_line = 0
     git_header = False
     has_hunk = False
@@ -374,18 +502,23 @@ def diff_sections(diff_text: str) -> Iterator[Tuple[Optional[str], Optional[str]
         if line.startswith(("diff --cc ", "diff --combined ", "@@@")):
             raise ValueError("Combined diffs are unsupported. Audit the merge with --commit REF.")
         if line.startswith("diff --git "):
-            yield old_path, new_path, changes
+            yield old_path, new_path, changes, modes
             old_path, new_path = git_header_paths(line[len("diff --git "):])
             git_header = True
             has_hunk = False
             changes = []
+            modes = ("", "")
+        elif git_header and line.startswith("old mode "):
+            modes = (line[9:].strip(), modes[1])
+        elif git_header and line.startswith("new mode "):
+            modes = (modes[0], line[9:].strip())
         elif line.startswith(("rename from ", "copy from ")):
             old_path = patch_path(line.split(" ", 2)[2])
         elif line.startswith(("rename to ", "copy to ")):
             new_path = patch_path(line.split(" ", 2)[2])
         elif line.startswith("--- "):
             if has_hunk and not git_header:
-                yield old_path, new_path, changes
+                yield old_path, new_path, changes, modes
                 changes = []
             old_path = patch_path(line[4:], "a/")
         elif line.startswith("+++ "):
@@ -408,7 +541,227 @@ def diff_sections(diff_text: str) -> Iterator[Tuple[Optional[str], Optional[str]
 
     if old_left or new_left:
         raise ValueError("Truncated diff hunk")
-    yield old_path, new_path, changes
+    yield old_path, new_path, changes, modes
+
+
+# --- Policy: rule registry, repo config, inline suppressions, untracked files ---
+
+CONFIG_NAME = ".ai-diff-audit.json"
+RULES = {
+    "TEST_SKIP_ADDED": "CRITICAL",
+    "DELETED_TEST_ASSERTIONS": "CRITICAL",
+    "ASSERTION_WEAKENED": "CRITICAL",
+    "TAUTOLOGICAL_TEST_ASSERT": "CRITICAL",
+    "ERROR_MASKING": "CRITICAL",
+    "LEAKED_SECRET": "CRITICAL",
+    "MERGE_CONFLICT_MARKER": "CRITICAL",
+    "OUT_OF_SCOPE_EDIT": "CRITICAL",
+    "SILENT_PATH_JOIN_WIPE": "WARNING",
+    "LINTER_SUPPRESSED": "WARNING",
+    "SENSITIVE_FILE_TOUCHED": "WARNING",
+    "BLAST_RADIUS_FILES": "WARNING",
+    "BLAST_RADIUS_LINES": "WARNING",
+    "DEBUG_RESIDUE": "WARNING",
+    "HIDDEN_CRLF": "WARNING",
+    "EXEC_BIT_REMOVED": "WARNING",
+    "UNTRACKED_FILES": "WARNING",
+    "AUDIT_POLICY_CHANGED": "WARNING",
+    "INVALID_SUPPRESSION": "WARNING",
+}
+# Line-level heuristics that a reviewer may waive in code, with a visible reason.
+INLINE_SUPPRESSIBLE = {
+    "TEST_SKIP_ADDED", "ASSERTION_WEAKENED", "TAUTOLOGICAL_TEST_ASSERT", "ERROR_MASKING",
+    "SILENT_PATH_JOIN_WIPE", "LINTER_SUPPRESSED", "DEBUG_RESIDUE", "HIDDEN_CRLF",
+}
+# Rules that keep the policy itself auditable.
+ALWAYS_ON = {"AUDIT_POLICY_CHANGED", "INVALID_SUPPRESSION"}
+CONFIG_KEYS = {"$schema", "max_files", "max_lines", "allow_paths", "ignore_paths", "rules"}
+RULE_LEVELS = {"off", "warning", "critical"}
+SUPPRESSION_RE = re.compile(r"(?:#|//|/\*|<!--|--)\s*ai-diff-audit:\s*ignore\b[ \t]*([^\r\n]*)")
+SUPPRESSION_BODY_RE = re.compile(
+    r"^([A-Z_]+(?:\s*,\s*[A-Z_]+)*)\s+reason\s*=\s*(\S.*?)\s*(?:\*/|-->)?\s*$"
+)
+SUPPRESSION_EXAMPLE = "# ai-diff-audit: ignore ERROR_MASKING reason=best-effort cleanup"
+
+
+@dataclass
+class Policy:
+    source: str = ""
+    max_files: int = 15
+    max_lines: int = 600
+    allow_paths: List[str] = field(default_factory=list)
+    ignore_paths: List[str] = field(default_factory=list)
+    rules: dict = field(default_factory=dict)
+
+
+def suppression_problem(directive: "re.Match[str]") -> str:
+    body = SUPPRESSION_BODY_RE.match(directive[1])
+    if not body:
+        return f"Inline suppression needs RULE and reason=..., e.g. '{SUPPRESSION_EXAMPLE}'"
+    rules = [rule.strip() for rule in body[1].split(",")]
+    unknown = [rule for rule in rules if rule not in RULES]
+    if unknown:
+        return f"Unknown rule(s) in inline suppression: {', '.join(unknown)}"
+    blocked = [rule for rule in rules if rule not in INLINE_SUPPRESSIBLE]
+    if blocked:
+        return f"{', '.join(blocked)} cannot be suppressed inline; set it in {CONFIG_NAME} instead"
+    return ""
+
+
+def parse_suppression(directive: "re.Match[str]") -> Optional[Tuple[set, str]]:
+    if suppression_problem(directive):
+        return None
+    body = SUPPRESSION_BODY_RE.match(directive[1])
+    return {rule.strip() for rule in body[1].split(",")}, body[2].strip("'\"")
+
+
+def relative_pattern(pattern: str, option: str) -> str:
+    if not isinstance(pattern, str) or not pattern.strip() or pattern.startswith("/") or "\\" in pattern \
+            or ".." in pattern.split("/"):
+        raise ValueError(f"Invalid {option} value {pattern!r}. Use a repository-relative path or glob.")
+    return pattern.strip().removeprefix("./")
+
+
+def path_ignored(path: str, patterns: Sequence[str]) -> bool:
+    for pattern in patterns:
+        if any(ch in pattern for ch in "*?["):
+            target = path if "/" in pattern.rstrip("/") else PurePosixPath(path).name
+            if fnmatch.fnmatchcase(target, pattern.rstrip("/")) or fnmatch.fnmatchcase(path, pattern.rstrip("/") + "/*"):
+                return True
+        else:
+            prefix = pattern.rstrip("/")
+            if path == prefix or path.startswith(prefix + "/"):
+                return True
+    return False
+
+
+def parse_config(text: str, source: str) -> Policy:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in {source}: {exc}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{source} must contain a JSON object")
+    unknown = sorted(set(data) - CONFIG_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown key(s) in {source}: {', '.join(unknown)}")
+    policy = Policy(source=source)
+    for key in ("max_files", "max_lines"):
+        if key in data:
+            value = data[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{source}: {key} must be a non-negative integer")
+            setattr(policy, key, value)
+    for key in ("allow_paths", "ignore_paths"):
+        if key in data:
+            if not isinstance(data[key], list):
+                raise ValueError(f"{source}: {key} must be a list of strings")
+            setattr(policy, key, [relative_pattern(item, key) for item in data[key]])
+    rules = data.get("rules", {})
+    if not isinstance(rules, dict):
+        raise ValueError(f"{source}: rules must map RULE names to off, warning, or critical")
+    for rule, level in rules.items():
+        if rule not in RULES:
+            raise ValueError(f"{source}: unknown rule {rule!r}")
+        if level not in RULE_LEVELS:
+            raise ValueError(f"{source}: {rule} must be off, warning, or critical")
+        if rule in ALWAYS_ON and level == "off":
+            raise ValueError(f"{source}: {rule} cannot be turned off")
+    policy.rules = dict(rules)
+    return policy
+
+
+def baseline_policy_text(repo_dir: str, mode: str, ref: Optional[str]) -> Tuple[Optional[str], str]:
+    """Read the policy from the trusted baseline commit, never from the change under review."""
+    git = ["git", "--no-optional-locks", "-C", repo_dir]
+
+    def resolve(rev: str) -> Optional[str]:
+        proc = subprocess.run(git + ["rev-parse", "--verify", "--quiet", "--end-of-options", rev],
+                              capture_output=True)
+        return proc.stdout.decode("ascii").strip() if proc.returncode == 0 else None
+
+    if mode in ("working", "staged"):
+        label, commit = "HEAD", resolve("HEAD^{commit}")
+    elif mode == "base":
+        label, commit = ref, resolve(f"{ref}^{{commit}}")
+    else:  # commit: the policy that applied before this commit landed
+        target = resolve(f"{ref}^{{commit}}")
+        label, commit = f"{ref}^1", resolve(f"{target}^1") if target else None
+    if not commit:
+        return None, ""
+    blob = f"{commit}:{CONFIG_NAME}"
+    if subprocess.run(git + ["cat-file", "-e", blob], capture_output=True).returncode:
+        return None, ""
+    text = subprocess.run(git + ["cat-file", "blob", blob], capture_output=True, check=True).stdout
+    return text.decode("utf-8", "replace"), f"{CONFIG_NAME} @ {label}"
+
+
+def untracked_paths(repo_dir: str) -> Tuple[str, List[str]]:
+    top = subprocess.run(
+        ["git", "--no-optional-locks", "-C", repo_dir, "rev-parse", "--show-toplevel"],
+        capture_output=True, check=True,
+    ).stdout.decode("utf-8", "replace").rstrip("\n")
+    listing = subprocess.run(
+        ["git", "--no-optional-locks", "-C", top, "ls-files", "--others", "--exclude-standard", "-z"],
+        capture_output=True, check=True,
+    ).stdout
+    return top, [path for path in listing.decode("utf-8", "replace").split("\0") if path]
+
+
+def untracked_diff(top: str, paths: Sequence[str]) -> str:
+    chunks = []
+    for path in paths:
+        proc = subprocess.run(
+            [
+                "git", "--no-optional-locks", "-C", top, "-c", "core.quotePath=true",
+                "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv",
+                "--src-prefix=a/", "--dst-prefix=b/", "--unified=1",
+                "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",
+                "--", "/dev/null", path,
+            ],
+            capture_output=True,
+        )
+        if proc.returncode not in (0, 1):
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"git diff --no-index failed for untracked file: {err}")
+        chunk = proc.stdout.decode("utf-8", errors="replace")
+        chunks.append(chunk if chunk.endswith("\n") or not chunk else chunk + "\n")
+    return "".join(chunks)
+
+
+def apply_policy(summary: dict, findings: List[Finding], directives: dict, rules: dict) -> Tuple[List[Finding], List[dict]]:
+    kept: List[Finding] = []
+    suppressed: List[dict] = []
+    disabled = 0
+    for finding in findings:
+        if finding.line > 0 and finding.rule in INLINE_SUPPRESSIBLE:
+            waiver = None
+            for key in ((finding.file, finding.line), (finding.file, finding.line - 1)):
+                entry = directives.get(key)
+                parsed = parse_suppression(entry[0]) if entry else None
+                if parsed and finding.rule in parsed[0]:
+                    waiver = parsed
+                    break
+            if waiver:
+                suppressed.append({**asdict(finding), "reason": waiver[1]})
+                continue
+        level = rules.get(finding.rule)
+        if level == "off":
+            disabled += 1
+            continue
+        if level:
+            finding.severity = level.upper()
+        kept.append(finding)
+    critical_count = sum(1 for f in kept if f.severity == "CRITICAL")
+    warning_count = sum(1 for f in kept if f.severity == "WARNING")
+    summary.update({
+        "critical_count": critical_count,
+        "warning_count": warning_count,
+        "suppressed_count": len(suppressed),
+        "disabled_count": disabled,
+        "verdict": "FAIL" if critical_count else ("WARN" if warning_count else "PASS"),
+    })
+    return kept, suppressed
 
 
 def parse_and_audit_diff(
@@ -416,11 +769,14 @@ def parse_and_audit_diff(
     max_files: int,
     max_lines: int,
     allow_paths: List[str],
-) -> Tuple[dict, List[Finding]]:
+    ignore_paths: Sequence[str] = (),
+) -> Tuple[dict, List[Finding], dict]:
     normalized_allows = [allowed_prefix(path) for path in allow_paths]
     findings: List[Finding] = []
     files_seen: dict = {}
+    ignored_files: dict = {}
     touched_paths: dict = {}
+    directives: dict = {}
     total_added = 0
     total_removed = 0
     test_assertions_added: dict = {}
@@ -428,14 +784,22 @@ def parse_and_audit_diff(
 
     crlf_reported_files = set()
 
-    for old_path, new_path, changes in diff_sections(diff_text):
+    for old_path, new_path, changes, modes in diff_sections(diff_text):
         current_file = new_path or old_path
         if not current_file:
             continue
-        files_seen[current_file] = None
         for path in (old_path, new_path):
             if path:
                 touched_paths[path] = None
+        if ignore_paths and all(path_ignored(path, ignore_paths) for path in (old_path, new_path) if path):
+            ignored_files[current_file] = None
+            continue
+        files_seen[current_file] = None
+        if modes == ("100755", "100644"):
+            findings.append(Finding(
+                "WARNING", "EXEC_BIT_REMOVED", current_file, 0,
+                "Executable bit removed (100755 -> 100644); scripts or hooks may now fail with 'Permission denied'",
+            ))
 
         old_language = file_language(old_path) if old_path else ""
         new_language = file_language(new_path) if new_path else ""
@@ -443,16 +807,25 @@ def parse_and_audit_diff(
         new_test = bool(new_language and new_path and is_test_file(new_path))
         document = PurePosixPath(current_file).suffix.lower() in DOCUMENT_SUFFIXES
         prev_except = None
+        block_removed: List[Tuple[str, str]] = []
+        block_added: List[Tuple[int, str, str]] = []
         for marker, line_num, content, has_cr in changes:
+            if marker != "+" and block_added or marker in ("", " "):
+                findings.extend(weakened_assertions(current_file, block_removed, block_added))
+                block_removed, block_added = [], []
             if marker == "-":
                 total_removed += 1
                 if old_test:
                     code, _ = code_on_line(content, old_language)
                     if ASSERTION_PATTERNS.search(code):
                         test_assertions_removed[current_file] = test_assertions_removed.get(current_file, 0) + 1
+                        block_removed.append((content, assertion_strength(content, code, old_language)))
                 continue
 
             code, comment = code_on_line(content, new_language) if marker in (" ", "+") else ("", "")
+            directive = SUPPRESSION_RE.search(comment) if comment and not document else None
+            if directive:
+                directives[(current_file, line_num)] = (directive, marker == "+")
             if new_language == "python" and marker in (" ", "+"):
                 pass_line = PASS_RE.match(code)
                 if prev_except and pass_line:
@@ -520,6 +893,7 @@ def parse_and_audit_diff(
             if new_test:
                 if ASSERTION_PATTERNS.search(code):
                     test_assertions_added[current_file] = test_assertions_added.get(current_file, 0) + 1
+                    block_added.append((line_num, content, assertion_strength(content, code, new_language)))
                 for pat, msg in SKIP_TEST_PATTERNS:
                     if pat.search(code):
                         findings.append(
@@ -570,7 +944,9 @@ def parse_and_audit_diff(
 
             # 6. Linter / type-checker suppressions
             for pat, msg in LINTER_SILENCE_PATTERNS:
-                directive = code if new_language == "rust" else comment
+                directive = code if new_language == "rust" else (
+                    "" if new_language in ("shell", "ruby") else comment
+                )
                 if pat.search(directive):
                     findings.append(
                         Finding(
@@ -596,6 +972,7 @@ def parse_and_audit_diff(
                             snippet=redact_snippet(content),
                         )
                     )
+        findings.extend(weakened_assertions(current_file, block_removed, block_added))
 
     # --- File-level & Diff-level Audits ---
 
@@ -676,24 +1053,35 @@ def parse_and_audit_diff(
             )
         )
 
-    critical_count = sum(1 for f in findings if f.severity == "CRITICAL")
-    warning_count = sum(1 for f in findings if f.severity == "WARNING")
+    # Audit policy edits (the run itself always uses the baseline policy, see load_policy)
+    for fpath in touched_paths:
+        if PurePosixPath(fpath).name == CONFIG_NAME:
+            findings.append(Finding(
+                "WARNING", "AUDIT_POLICY_CHANGED", fpath, 0,
+                "Diff edits the audit policy; review rule overrides and ignore patterns before merging",
+            ))
+
+    # Invalid inline suppressions added in this diff
+    for (fpath, line), (directive, added) in directives.items():
+        problem = suppression_problem(directive)
+        if added and problem:
+            findings.append(Finding("WARNING", "INVALID_SUPPRESSION", fpath, line, problem,
+                                    redact_snippet(directive[0])))
 
     summary = {
         "files_changed": len(files_seen),
         "files": list(files_seen),
+        "ignored_files": list(ignored_files),
         "lines_added": total_added,
         "lines_removed": total_removed,
         "test_assertions_added": total_assert_added,
         "test_assertions_removed": total_assert_removed,
-        "critical_count": critical_count,
-        "warning_count": warning_count,
-        "verdict": "FAIL" if critical_count > 0 else ("WARN" if warning_count > 0 else "PASS"),
     }
-    return summary, findings
+    return summary, findings, directives
 
 
-def format_receipt(scope_label: str, summary: dict, findings: List[Finding]) -> str:
+def format_receipt(scope_label: str, summary: dict, findings: List[Finding],
+                   suppressed: Sequence[dict] = (), policy: Optional[Policy] = None) -> str:
     out = [
         "=== AI DIFF AUDIT RECEIPT ===",
         f"Scope      : {scope_label.translate(DISPLAY_CONTROLS)}",
@@ -701,6 +1089,17 @@ def format_receipt(scope_label: str, summary: dict, findings: List[Finding]) -> 
         f"Blast      : {summary['files_changed']} file(s), +{summary['lines_added']} / -{summary['lines_removed']} lines",
         f"Assertions : +{summary['test_assertions_added']} / -{summary['test_assertions_removed']} in test files",
     ]
+    if policy and policy.source:
+        out.append(
+            f"Policy     : {policy.source.translate(DISPLAY_CONTROLS)} ({len(policy.rules)} rule override(s), "
+            f"{len(policy.ignore_paths)} ignore pattern(s))"
+        )
+    if summary.get("ignored_files"):
+        out.append(f"Ignored    : {len(summary['ignored_files'])} file(s) matched ignore_paths (path checks still apply)")
+    if summary.get("disabled_count"):
+        out.append(f"Disabled   : {summary['disabled_count']} finding(s) from rules set to off")
+    if suppressed:
+        out.append(f"Suppressed : {len(suppressed)} finding(s) waived inline with a reason (listed below)")
     if not findings:
         out.append("Findings   : None — diff passed all deterministic cheat, secret, and scope checks.")
     else:
@@ -713,6 +1112,12 @@ def format_receipt(scope_label: str, summary: dict, findings: List[Finding]) -> 
             out.append(f"     {f.message.translate(DISPLAY_CONTROLS)}")
             if f.snippet:
                 out.append(f"     > {f.snippet.translate(DISPLAY_CONTROLS)}")
+    if suppressed:
+        out.append("")
+        out.append("Suppressed:")
+        for item in suppressed:
+            loc = f"{item['file']}:{item['line']}".translate(DISPLAY_CONTROLS)
+            out.append(f"  - {item['rule']} @ {loc} — reason: {item['reason'].translate(DISPLAY_CONTROLS)}")
     out.append("=============================")
     return "\n".join(out)
 
@@ -731,12 +1136,13 @@ def _gh_escape_prop(val: str) -> str:
     )
 
 
-def format_github_annotations(scope_label: str, summary: dict, findings: List[Finding]) -> str:
+def format_github_annotations(scope_label: str, summary: dict, findings: List[Finding],
+                              suppressed: Sequence[dict] = ()) -> str:
     lines: List[str] = []
     for f in findings:
         level = "error" if f.severity == "CRITICAL" else "warning"
         props = [f"title={_gh_escape_prop(f.rule)}"]
-        if f.file and f.file != "<diff>":
+        if f.file and not f.file.startswith("<"):
             props.append(f"file={_gh_escape_prop(f.file)}")
             if f.line > 0:
                 props.append(f"line={f.line}")
@@ -744,6 +1150,10 @@ def format_github_annotations(scope_label: str, summary: dict, findings: List[Fi
         if f.snippet:
             detail = f"{detail} ({f.snippet})"
         lines.append(f"::{level} {','.join(props)}::{_gh_escape_data(detail)}")
+    for item in suppressed:
+        props = [f"title={_gh_escape_prop('Suppressed ' + item['rule'])}", f"file={_gh_escape_prop(item['file'])}",
+                 f"line={item['line']}"]
+        lines.append(f"::notice {','.join(props)}::{_gh_escape_data('Waived inline: ' + item['reason'])}")
     lines.append(
         f"::notice title=AI Diff Audit ({summary['verdict']})::"
         + _gh_escape_data(
@@ -768,14 +1178,24 @@ def main() -> int:
     scope_group.add_argument("--diff-file", metavar="PATH", help="Audit a unified diff file (use '-' for stdin)")
 
     parser.add_argument("--repo", default=".", help="Path to git repository (default: current directory)")
-    parser.add_argument("--max-files", type=int, default=15, help="Warn if changed files exceed N (default: 15)")
-    parser.add_argument("--max-lines", type=int, default=600, help="Warn if changed lines exceed N (default: 600)")
+    parser.add_argument("--max-files", type=int, default=None, help="Warn if changed files exceed N (default: 15)")
+    parser.add_argument("--max-lines", type=int, default=None, help="Warn if changed lines exceed N (default: 600)")
     parser.add_argument(
         "--allow-path",
         action="append",
         default=[],
-        help="Restrict edits to this path prefix (repeatable; edits outside are CRITICAL)",
+        help="Restrict edits to this path prefix (repeatable; edits outside are CRITICAL; replaces config allow_paths)",
     )
+    parser.add_argument("--ignore-path", action="append", default=[], metavar="GLOB",
+                        help="Skip content checks and size limits for matching paths (repeatable)")
+    parser.add_argument("--disable-rule", action="append", default=[], metavar="RULE",
+                        help="Turn a rule off for this run (repeatable)")
+    policy_group = parser.add_mutually_exclusive_group()
+    policy_group.add_argument("--config", metavar="PATH",
+                              help=f"Policy file to use instead of {CONFIG_NAME} from the baseline commit")
+    policy_group.add_argument("--no-config", action="store_true", help="Ignore any repository policy file")
+    parser.add_argument("--include-untracked", action="store_true",
+                        help="With --working, audit untracked files that are not ignored by .gitignore")
     exit_policy = parser.add_mutually_exclusive_group()
     exit_policy.add_argument("--strict", action="store_true", help="Exit 1 on WARNING findings as well as CRITICAL")
     exit_policy.add_argument("--report-only", action="store_true", help="Show the verdict but exit 0 for findings")
@@ -789,8 +1209,48 @@ def main() -> int:
     args = parser.parse_args()
     out_format = "json" if args.json else args.format
 
+    if args.diff_file is not None:
+        mode, ref = "diff-file", None
+    elif args.staged:
+        mode, ref = "staged", None
+    elif args.base is not None:
+        mode, ref = "base", args.base
+    elif args.commit is not None:
+        mode, ref = "commit", args.commit
+    else:
+        mode, ref = "working", None
+
     try:
-        if args.diff_file is not None:
+        if args.include_untracked and mode != "working":
+            raise ValueError("--include-untracked only applies to --working audits")
+        for value in (args.max_files, args.max_lines):
+            if value is not None and value < 0:
+                raise ValueError("--max-files and --max-lines must be non-negative")
+
+        policy = Policy()
+        if args.config:
+            with open(args.config, "r", encoding="utf-8") as fh:
+                policy = parse_config(fh.read(), args.config)
+        elif not args.no_config and mode != "diff-file":
+            text, source = baseline_policy_text(args.repo, mode, ref)
+            if text is not None:
+                policy = parse_config(text, source)
+        if args.max_files is not None:
+            policy.max_files = args.max_files
+        if args.max_lines is not None:
+            policy.max_lines = args.max_lines
+        if args.allow_path:
+            policy.allow_paths = list(args.allow_path)
+        policy.ignore_paths += [relative_pattern(item, "--ignore-path") for item in args.ignore_path]
+        for rule in args.disable_rule:
+            if rule not in RULES:
+                raise ValueError(f"Unknown rule for --disable-rule: {rule!r}")
+            if rule in ALWAYS_ON:
+                raise ValueError(f"{rule} cannot be turned off")
+            policy.rules[rule] = "off"
+
+        untracked: List[str] = []
+        if mode == "diff-file":
             if args.diff_file == "-":
                 diff_text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
                 scope_label = "stdin unified diff"
@@ -798,21 +1258,38 @@ def main() -> int:
                 with open(args.diff_file, "r", encoding="utf-8", errors="replace", newline="") as fh:
                     diff_text = fh.read()
                 scope_label = f"diff file ({args.diff_file})"
-        elif args.staged:
-            diff_text = run_git_diff(args.repo, "staged", None)
-            scope_label = "git diff --cached (staged)"
-        elif args.base is not None:
-            diff_text = run_git_diff(args.repo, "base", args.base)
-            scope_label = f"git diff {args.base}...HEAD"
-        elif args.commit is not None:
-            diff_text = run_git_diff(args.repo, "commit", args.commit)
-            scope_label = f"git show {args.commit} (first parent)"
         else:
-            diff_text = run_git_diff(args.repo, "working", None)
-            scope_label = "git diff HEAD (working tree)"
-        summary, findings = parse_and_audit_diff(diff_text, args.max_files, args.max_lines, args.allow_path)
-        if args.diff_file and diff_text.strip() and not summary["files_changed"]:
+            diff_text = run_git_diff(args.repo, mode, ref)
+            scope_label = {
+                "staged": "git diff --cached (staged)",
+                "base": f"git diff {ref}...HEAD",
+                "commit": f"git show {ref} (first parent)",
+                "working": "git diff HEAD (working tree)",
+            }[mode]
+            if mode == "working":
+                top, untracked = untracked_paths(args.repo)
+                untracked = [path for path in untracked if not path_ignored(path, policy.ignore_paths)]
+                if args.include_untracked and untracked:
+                    if diff_text and not diff_text.endswith("\n"):
+                        diff_text += "\n"
+                    diff_text += untracked_diff(top, untracked)
+                    scope_label += f" + {len(untracked)} untracked file(s)"
+                    untracked = []
+
+        summary, findings, directives = parse_and_audit_diff(
+            diff_text, policy.max_files, policy.max_lines, policy.allow_paths, policy.ignore_paths,
+        )
+        if args.diff_file and diff_text.strip() and not (summary["files_changed"] or summary["ignored_files"]):
             raise ValueError("Expected a unified diff. No file changes were recognized.")
+        summary["untracked_files"] = untracked
+        if untracked:
+            shown = ", ".join(untracked[:5]) + (f" (+{len(untracked) - 5} more)" if len(untracked) > 5 else "")
+            findings.append(Finding(
+                "WARNING", "UNTRACKED_FILES", "<untracked>", 0,
+                f"{len(untracked)} untracked file(s) not audited: {shown}. "
+                "Stage them or rerun with --include-untracked",
+            ))
+        findings, suppressed = apply_policy(summary, findings, directives, policy.rules)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print(f"[ai-diff-audit] ERROR: {exc}", file=sys.stderr)
         return 2
@@ -821,14 +1298,23 @@ def main() -> int:
         payload = {
             "version": VERSION,
             "scope": scope_label,
+            "policy": {
+                "source": policy.source or None,
+                "max_files": policy.max_files,
+                "max_lines": policy.max_lines,
+                "allow_paths": policy.allow_paths,
+                "ignore_paths": policy.ignore_paths,
+                "rules": policy.rules,
+            },
             "summary": summary,
             "findings": [asdict(f) for f in findings],
+            "suppressed": suppressed,
         }
         print(json.dumps(payload, indent=2))
     elif out_format == "github":
-        print(format_github_annotations(scope_label, summary, findings))
+        print(format_github_annotations(scope_label, summary, findings, suppressed))
     else:
-        print(format_receipt(scope_label, summary, findings))
+        print(format_receipt(scope_label, summary, findings, suppressed, policy))
 
     if args.report_only:
         return 0

@@ -8,6 +8,10 @@ inputs:
     description: Repository-relative allowed path prefixes, one per line
     required: false
     default: ""
+  ignore-paths:
+    description: Paths or globs whose content and size are not audited (generated files), one per line
+    required: false
+    default: ""
   fail-on:
     description: "Gate severity: none (report only), critical, or warning"
     required: false
@@ -20,6 +24,7 @@ runs:
       env:
         AUDIT_BASE_REF: ${{ inputs.base-ref }}
         AUDIT_ALLOW_PATHS: ${{ inputs.allow-paths }}
+        AUDIT_IGNORE_PATHS: ${{ inputs.ignore-paths }}
         AUDIT_FAIL_ON: ${{ inputs.fail-on }}
       run: |
         args=(--base="$AUDIT_BASE_REF" --format github)
@@ -35,4 +40,7 @@ runs:
         while IFS= read -r path; do
           [[ -z "$path" ]] || args+=(--allow-path="$path")
         done <<< "$AUDIT_ALLOW_PATHS"
+        while IFS= read -r path; do
+          [[ -z "$path" ]] || args+=(--ignore-path="$path")
+        done <<< "$AUDIT_IGNORE_PATHS"
         python3 "$GITHUB_ACTION_PATH/scripts/audit-diff.py" "${args[@]}"

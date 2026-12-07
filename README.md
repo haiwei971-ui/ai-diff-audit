@@ -2,13 +2,13 @@
 
 Review changes that can leave CI green after a test is weakened or a file is edited outside the requested scope. Runs locally and in GitHub Actions with Git and Python's standard library.
 
-[![Version](https://img.shields.io/badge/Version-v1.4.0-38bdf8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.5.0-38bdf8.svg)](CHANGELOG.md)
 [![CI](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib-green.svg)](scripts/audit-diff.py)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](#)
 
-Built & maintained by **Harvey | Tech Builder** ([harveyi.com](https://harveyi.com) · [@lxy71 on X](https://x.com/lxy71) · Companion repo: [ai-verify-guards](https://github.com/haiwei971-ui/ai-verify-guards)).
+Built & maintained by **Harvey | AI Code Verification** ([harveyi.com](https://harveyi.com) · [@lxy71 on X](https://x.com/lxy71) · Companion repo: [ai-verify-guards](https://github.com/haiwei971-ui/ai-verify-guards)).
 
 ---
 
@@ -18,6 +18,7 @@ When AI coding agents hit a stubborn test failure or linter error, they often op
 
 - Adding `@pytest.mark.skip`, `it.skip(...)`, `t.Skip()`, or `#[ignore]`
 - Quietly deleting `assert` / `expect(...)` lines so the test suite turns green
+- Keeping the assertion count but weakening it: `== 8.17` becomes `>= 0`, `toEqual(x)` becomes `toBeDefined()`
 - Swallowing errors with `except: pass`, empty `catch {}`, `set +e`, or `|| true`
 - Silencing checks with `# type: ignore`, `# noqa`, `// @ts-ignore`, or `eslint-disable`
 - Drifting outside the requested scope into lockfiles, CI workflows, or migrations
@@ -73,13 +74,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: haiwei971-ui/ai-diff-audit@v1.4.0
+      - uses: haiwei971-ui/ai-diff-audit@v1.5.0
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
           fail-on: none
 ```
 
-Use the optional `allow-paths` input for a scope that applies to every PR using the workflow. Enter one repository-relative prefix per line. The action checks both paths of a rename.
+Use the optional `allow-paths` input for a scope that applies to every PR using the workflow. Enter one repository-relative prefix per line. The action checks both paths of a rename. `ignore-paths` takes one path or glob per line for generated files. A committed `.ai-diff-audit.json` on the base branch is applied automatically (see [Repository Policy](#repository-policy)).
 
 ## CLI Reference
 
@@ -107,9 +108,15 @@ bash ai-diff-audit/scripts/ai-diff-audit.sh --base origin/main --format github
 
 # 8. Reproduce a review of one committed change
 bash ai-diff-audit/scripts/ai-diff-audit.sh --commit HEAD --json
+
+# 9. Also audit new files that were never `git add`-ed [NEW in v1.5.0]
+bash ai-diff-audit/scripts/ai-diff-audit.sh --working --include-untracked
+
+# 10. Skip generated files and turn off one rule for this run [NEW in v1.5.0]
+bash ai-diff-audit/scripts/ai-diff-audit.sh --base main --ignore-path 'dist/' --ignore-path '*.pb.go' --disable-rule DEBUG_RESIDUE
 ```
 
-`--working` covers tracked changes, including staged changes. To include a new untracked file, stage it first. `--allow-path` matches the exact path or its descendants and checks both ends of a rename. Deletions, binary files, and permission-only changes count toward scope. A truncated hunk returns exit code 2.
+`--working` covers tracked changes, including staged changes. Untracked files that `.gitignore` does not exclude are listed as an `UNTRACKED_FILES` warning; pass `--include-untracked` to audit their contents too. `--allow-path` matches the exact path or its descendants and checks both ends of a rename. Deletions, binary files, and permission-only changes count toward scope. A truncated hunk returns exit code 2.
 
 `--commit REF` accepts a commit SHA, branch, or tag and ignores working-tree and index changes. For a merge, it audits what landed relative to the first parent. At a shallow history boundary, fetch more history before auditing that commit.
 
@@ -148,6 +155,7 @@ Findings:
 | Rule | Severity | What It Catches (Changed Lines Only) |
 | :--- | :--- | :--- |
 | `TEST_SKIP_ADDED` | `CRITICAL` | `@pytest.mark.skip`, `xfail`, `unittest.skip`, `it.skip`, `xit`, `t.Skip`, `#[ignore]` |
+| `ASSERTION_WEAKENED` | `CRITICAL` | Same assertion count, weaker check: `== 8.17` → `>= 0` / `is not None` / bare truthiness, `assertEqual` → `assertTrue`, `assert_called_once_with` → `assert_called`, `pytest.raises(ValueError)` → `pytest.raises(Exception)`, Jest `toEqual`/`toBe` → `toBeDefined`/`toBeTruthy`/`.not.toBeNull`, testify `Equal` → `NotNil`, Rust `assert_eq!` → `assert!` (`v1.5.0`) |
 | `DELETED_TEST_ASSERTIONS` | `CRITICAL` | Net-deleted `assert`, `expect(...)`, `assert_eq!`, `t.Error`/`t.Fatal`, including when the whole test file is removed |
 | `TAUTOLOGICAL_TEST_ASSERT` | `CRITICAL` | Fake-green `assert True`, `mock.assert_called*` without `()`, or vacuous `assert all([])` (`v1.2.0`) |
 | `ERROR_MASKING` | `CRITICAL` | `\|\| true`, `; true`, `set +e`, inline/multi-line `except: pass`, empty `catch {}` |
@@ -159,6 +167,48 @@ Findings:
 | `SENSITIVE_FILE_TOUCHED` | `WARNING` | `.github/workflows/`, `Dockerfile`, lockfiles, `.env*`, `migrations/` |
 | `BLAST_RADIUS_FILES` / `LINES` | `WARNING` | Diff exceeding `--max-files` (15) or `--max-lines` (600) |
 | `DEBUG_RESIDUE` / `HIDDEN_CRLF` | `WARNING` | `breakpoint()`, `pdb.set_trace()`, `debugger`, non-test `console.log()`, or `\r\n` endings |
+| `EXEC_BIT_REMOVED` | `WARNING` | A file's mode changes from `100755` to `100644`, so a script or hook may fail with `Permission denied` (`v1.5.0`) |
+| `UNTRACKED_FILES` | `WARNING` | `--working` found new files outside the diff; stage them or pass `--include-untracked` (`v1.5.0`) |
+| `AUDIT_POLICY_CHANGED` | `WARNING` | The diff edits `.ai-diff-audit.json`. Always on (`v1.5.0`) |
+| `INVALID_SUPPRESSION` | `WARNING` | An added inline waiver has no `reason=`, names an unknown rule, or targets a rule that cannot be waived inline. Always on (`v1.5.0`) |
+
+---
+
+## Repository Policy
+
+Commit an optional `.ai-diff-audit.json` at the repository root. It is plain JSON, so no extra dependency is needed.
+
+```json
+{
+  "max_files": 25,
+  "max_lines": 1200,
+  "allow_paths": ["src", "tests"],
+  "ignore_paths": ["dist/", "*.pb.go", "tests/__snapshots__/"],
+  "rules": {
+    "DEBUG_RESIDUE": "off",
+    "SENSITIVE_FILE_TOUCHED": "critical"
+  }
+}
+```
+
+- **The policy comes from the baseline, not from the change.** `--working` and `--staged` read the file at `HEAD`, `--base REF` reads it at `REF`, and `--commit REF` reads it at the parent. An agent cannot relax its own audit by editing the file in the same diff. Such an edit is reported as `AUDIT_POLICY_CHANGED`.
+- `ignore_paths` entries are path prefixes or globs (a glob without `/` matches the file name anywhere). Matching files skip content checks and size limits. Scope and sensitive-path checks still apply to them.
+- `rules` sets any rule to `off`, `warning`, or `critical`. Unknown keys, unknown rules, and invalid values exit `2` instead of being silently ignored.
+- CLI flags win: `--max-files`, `--max-lines`, and `--allow-path` replace the configured values, `--ignore-path` adds patterns, and `--disable-rule RULE` turns a rule off. Use `--config PATH` to pick a file explicitly or `--no-config` to skip it. `--diff-file` audits only use a policy passed with `--config`.
+
+### Inline waivers
+
+When a flagged line is intentional, waive it on the same line or the line above. A reason is required:
+
+```python
+try:
+    close_socket()
+# ai-diff-audit: ignore ERROR_MASKING reason=best-effort cleanup on shutdown
+except OSError:
+    pass
+```
+
+Waived findings do not affect the verdict. They are still listed under `Suppressed` in the receipt, in the JSON `suppressed` array, and as GitHub notices. Waivers work in comments for Python, shell, JS/TS, Go, Rust, and Ruby files. `LEAKED_SECRET`, `MERGE_CONFLICT_MARKER`, and file-level rules such as `DELETED_TEST_ASSERTIONS` cannot be waived inline; change them in the policy file, where the edit is visible.
 
 ---
 
