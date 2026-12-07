@@ -3,7 +3,7 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.6.2] - 2026-12-07
 
 - `ASSERTION_WEAKENED` now catches `grep -q` pattern loosening in shell tests (`grep -q "v1.3.0"` → `grep -q "v1"`, anchor removal, `\.` → `.`, trailing `.*` broadening, `+` → `*`, `-i` added, `-F` dropped) by comparing the old and new patterns directly, plus `[[ == ]]` glob loosening (`ok` → `o*`, `report.txt` → `*.txt`) and file-test primary loosening (`[ -f ... ]` → `[ -e ... ]`, `test -s ...` → `test -e ...`). Value updates and tightenings are not flagged.
 - New `tests/test_classifier.py` (stdlib `unittest`, run as Test 15) covers the pattern/glob/grep helpers, shell strength, and compound Python asserts at unit level. It also asserts the package `VERSION` matches `pyproject.toml` — v1.6.1 shipped with `ai_diff_audit/__init__.py` still at 1.6.0, and this test exists so a version bump can never half-land again.
