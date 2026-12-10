@@ -1,0 +1,29 @@
+name: Cross-repository protocol
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  consistency:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: haiwei971-ui/ai-verify-guards
+          ref: integration/release-readiness-v1
+          path: peer
+          persist-credentials: false
+      - name: Compare protocol resources
+        run: |
+          set -eu
+          for file in rules.json report.schema.json adapter.py; do
+            cmp "protocol/$file" "peer/protocol/$file"
+            cmp "protocol/$file" "ai_diff_audit/protocol/$file"
+            echo "PASS $file"
+          done
