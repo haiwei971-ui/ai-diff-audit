@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: haiwei971-ui/ai-verify-guards
-          ref: 54dd7a97bbec926a6fc7779f2d76d2d7ad665dfd
+          ref: 1a74d7bbeb23cc337c7d896ad1d57ec8be69187d
           path: peer
           persist-credentials: false
       - name: Compare protocol resources
