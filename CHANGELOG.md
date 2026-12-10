@@ -3,7 +3,7 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
-## [1.7.0rc1] - 2026-12-10 (unreleased)
+## [1.7.0] - Unreleased
 
 - Add detection benchmark and shared verification protocol.
 - Package protocol resources and verify installed distributions on Python 3.9 and 3.13.
