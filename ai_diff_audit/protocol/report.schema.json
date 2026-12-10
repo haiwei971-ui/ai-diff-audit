@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harvey verification report v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "tool",
+    "status",
+    "exit_code",
+    "findings"
+  ],
+  "properties": {
+    "version": {
+      "const": "0.1"
+    },
+    "tool": {
+      "enum": [
+        "ai-verify-guards",
+        "ai-diff-audit"
+      ]
+    },
+    "status": {
+      "enum": [
+        "clean",
+        "findings",
+        "error"
+      ]
+    },
+    "exit_code": {
+      "type": "integer"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rule_id",
+          "native_rule",
+          "severity",
+          "file",
+          "line",
+          "evidence"
+        ],
+        "properties": {
+          "rule_id": {
+            "enum": [
+              "HV.TEST_SKIP_ADDED",
+              "HV.DELETED_TEST_ASSERTIONS",
+              "HV.ASSERTION_WEAKENED",
+              "HV.TAUTOLOGICAL_TEST_ASSERT",
+              "HV.ERROR_MASKING",
+              "HV.LEAKED_SECRET",
+              "HV.MERGE_CONFLICT_MARKER",
+              "HV.OUT_OF_SCOPE_EDIT",
+              "HV.SILENT_PATH_JOIN_WIPE",
+              "HV.LINTER_SUPPRESSED",
+              "HV.SENSITIVE_FILE_TOUCHED",
+              "HV.BLAST_RADIUS_FILES",
+              "HV.BLAST_RADIUS_LINES",
+              "HV.DEBUG_RESIDUE",
+              "HV.HIDDEN_CRLF",
+              "HV.EXEC_BIT_REMOVED",
+              "HV.UNTRACKED_FILES",
+              "HV.AUDIT_POLICY_CHANGED",
+              "HV.INVALID_SUPPRESSION",
+              "HV.SHELL_SYNTAX",
+              "HV.STRICT_JSON",
+              "HV.STRING_BOOL",
+              "HV.MISSING_FILES",
+              "HV.REGEX_MISMATCH",
+              "HV.PYTHON_SYNTAX"
+            ]
+          },
+          "native_rule": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "warning"
+            ]
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "clean"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "maxItems": 0
+          },
+          "exit_code": {
+            "const": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "findings"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}
