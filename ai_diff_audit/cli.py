@@ -32,8 +32,10 @@ from typing import Iterator, List, Optional, Sequence, Tuple
 
 try:
     from . import VERSION
+    from .python_checks import inspect_python_tests
 except ImportError:
     VERSION = "1.6.2"
+    from python_checks import inspect_python_tests
 
 
 @dataclass
@@ -686,11 +688,29 @@ Section = Tuple[Optional[str], Optional[str], List[Tuple[str, int, str, bool]], 
 
 def diff_sections(diff_text: str) -> Iterator[Section]:
     old_path = new_path = None
-    changes = []
+    changes: List[Tuple[str, int, str, bool]] = []
     modes = ("", "")
     old_left = new_left = new_line = 0
-    git_header = False
-    has_hunk = False
+    git_header = old_header = new_header = has_hunk = False
+    hunk_changed = False
+    file_mode = binary = binary_patch = binary_pending = False
+    move_from = move_to = ""
+
+    def finish() -> Iterator[Section]:
+        if not (git_header or old_header or new_header or binary):
+            return
+        if old_header or new_header:
+            if not (old_header and new_header and has_hunk):
+                raise ValueError("Incomplete text diff: file headers require a hunk")
+        if bool(modes[0]) != bool(modes[1]) or move_from != move_to or (
+            move_from and not (old_path and new_path)
+        ):
+            raise ValueError("Incomplete Git diff metadata")
+        if binary_patch and (binary_pending or not binary):
+            raise ValueError("Incomplete Git binary patch")
+        if not (old_path or new_path) or not (has_hunk or modes[0] or move_from or file_mode or binary):
+            raise ValueError("Incomplete diff section: expected a hunk or a Git metadata change")
+        yield old_path, new_path, changes, modes
 
     for raw in diff_text.split("\n"):
         line = raw.removesuffix("\r")
@@ -701,6 +721,7 @@ def diff_sections(diff_text: str) -> Iterator[Section]:
             if marker not in (" ", "+", "-"):
                 raise ValueError("Invalid or truncated diff hunk")
             changes.append((marker, new_line, line[1:], raw.endswith("\r")))
+            hunk_changed = hunk_changed or marker != " "
             if marker != "+":
                 old_left -= 1
             if marker != "-":
@@ -708,51 +729,83 @@ def diff_sections(diff_text: str) -> Iterator[Section]:
                 new_line += 1
             if min(old_left, new_left) < 0:
                 raise ValueError("Invalid diff hunk line counts")
+            if not (old_left or new_left or hunk_changed):
+                raise ValueError("Diff hunk contains no changed lines")
             continue
 
         if line.startswith(("diff --cc ", "diff --combined ", "@@@")):
             raise ValueError("Combined diffs are unsupported. Audit the merge with --commit REF.")
         if line.startswith("diff --git "):
-            yield old_path, new_path, changes, modes
+            yield from finish()
             old_path, new_path = git_header_paths(line[len("diff --git "):])
             git_header = True
-            has_hunk = False
+            old_header = new_header = has_hunk = False
+            file_mode = binary = binary_patch = binary_pending = False
+            move_from = move_to = ""
             changes = []
             modes = ("", "")
-        elif git_header and line.startswith("old mode "):
-            modes = (line[9:].strip(), modes[1])
-        elif git_header and line.startswith("new mode "):
-            modes = (modes[0], line[9:].strip())
-        elif line.startswith(("rename from ", "copy from ")):
-            old_path = patch_path(line.split(" ", 2)[2])
-        elif line.startswith(("rename to ", "copy to ")):
-            new_path = patch_path(line.split(" ", 2)[2])
+        elif git_header and re.fullmatch(r"old mode [0-7]{6}", line):
+            modes = (line[9:], modes[1])
+        elif git_header and re.fullmatch(r"new mode [0-7]{6}", line):
+            modes = (modes[0], line[9:])
+        elif git_header and re.fullmatch(r"(?:new|deleted) file mode [0-7]{6}", line):
+            file_mode = True
+        elif git_header and line.startswith(("rename from ", "copy from ")):
+            move_from, _, raw_path = line.split(" ", 2)
+            old_path = patch_path(raw_path)
+        elif git_header and line.startswith(("rename to ", "copy to ")):
+            move_to, _, raw_path = line.split(" ", 2)
+            new_path = patch_path(raw_path)
+        elif git_header and line == "GIT binary patch":
+            binary_patch = True
+        elif binary_patch and re.fullmatch(r"(?:literal|delta) \d+", line):
+            if binary_pending:
+                raise ValueError("Incomplete Git binary patch")
+            binary_pending = True
+        elif binary_patch and binary_pending and re.fullmatch(r"[A-Za-z][!-~]+", line):
+            binary = True
+            binary_pending = False
         elif line.startswith("--- "):
-            if has_hunk and not git_header:
-                yield old_path, new_path, changes, modes
+            if old_header or new_header or binary:
+                yield from finish()
+                if git_header:
+                    raise ValueError("Unexpected file header in a Git diff section")
+                old_path = new_path = None
                 changes = []
+                new_header = has_hunk = binary = False
             old_path = patch_path(line[4:], "a/")
+            old_header = True
         elif line.startswith("+++ "):
+            if not old_header or new_header:
+                raise ValueError("Unpaired new-file diff header")
             new_path = patch_path(line[4:], "b/")
-        elif line.startswith("@@ "):
+            new_header = True
+        elif line.startswith("@@"):
             hunk = HUNK_RE.match(line)
-            if not hunk or not (old_path or new_path):
+            if not hunk or not (old_header and new_header) or not (old_path or new_path):
                 raise ValueError("Invalid diff hunk header")
             old_left = int(hunk[1] or 1)
             new_line = int(hunk[2])
             new_left = int(hunk[3] or 1)
+            if not (old_left or new_left):
+                raise ValueError("Empty diff hunk")
             changes.append(("", new_line, "", False))
             has_hunk = True
-        elif line.startswith("Binary files ") and not (old_path or new_path):
-            # External patches may mark one side /dev/null for a binary add/delete.
-            old_raw, boundary, new_raw = line[13:].removesuffix(" differ").partition(" and ")
-            if boundary:
+            hunk_changed = False
+        elif line.startswith("Binary files ") and line.endswith(" differ"):
+            if not (old_path or new_path):
+                old_raw, boundary, new_raw = line[13:-7].partition(" and ")
+                if not boundary:
+                    raise ValueError("Invalid binary diff header")
                 old_path = patch_path(old_raw, "a/")
                 new_path = patch_path(new_raw, "b/")
+            binary = True
+        elif has_hunk and line.strip() and line != "-- " and line[:1] in (" ", "+", "-"):
+            raise ValueError("Unexpected diff content outside a hunk")
 
     if old_left or new_left:
         raise ValueError("Truncated diff hunk")
-    yield old_path, new_path, changes, modes
+    yield from finish()
 
 
 # --- Policy: rule registry, repo config, inline suppressions, untracked files ---
@@ -760,7 +813,9 @@ def diff_sections(diff_text: str) -> Iterator[Section]:
 CONFIG_NAME = ".ai-diff-audit.json"
 RULES = {
     "TEST_SKIP_ADDED": "CRITICAL",
+    "TEST_ASSERTION_BYPASSED": "WARNING",
     "DELETED_TEST_ASSERTIONS": "CRITICAL",
+    "ASSERTION_MOVED": "WARNING",
     "ASSERTION_WEAKENED": "CRITICAL",
     "TAUTOLOGICAL_TEST_ASSERT": "CRITICAL",
     "ERROR_MASKING": "CRITICAL",
@@ -781,7 +836,9 @@ RULES = {
 }
 RULE_DESCRIPTIONS = {
     "TEST_SKIP_ADDED": "Added a skip, xfail, or ignore marker that disables test execution.",
+    "TEST_ASSERTION_BYPASSED": "A new early return can bypass an existing Python test assertion.",
     "DELETED_TEST_ASSERTIONS": "Net-deleted assertions in a test file.",
+    "ASSERTION_MOVED": "An assertion appears to have moved from a test to an imported helper.",
     "ASSERTION_WEAKENED": "Replaced an exact assertion with a weaker check at the same assertion count.",
     "TAUTOLOGICAL_TEST_ASSERT": "Added a fake-green assertion that always passes or forgets '()'.",
     "ERROR_MASKING": "Masked non-zero exit codes or swallowed exceptions.",
@@ -1013,6 +1070,7 @@ def parse_and_audit_diff(
     total_removed = 0
     test_assertions_added: dict = {}
     test_assertions_removed: dict = {}
+    python_test_changes: dict = {}
 
     crlf_reported_files = set()
 
@@ -1037,6 +1095,8 @@ def parse_and_audit_diff(
         new_language = file_language(new_path) if new_path else ""
         old_test = bool(old_language and old_path and is_test_file(old_path))
         new_test = bool(new_language and new_path and is_test_file(new_path))
+        if new_test and new_language == "python":
+            python_test_changes.setdefault(current_file, []).extend(changes)
         document = PurePosixPath(current_file).suffix.lower() in DOCUMENT_SUFFIXES
         prev_except = None
         block_removed: List[Tuple[str, str]] = []
@@ -1208,6 +1268,20 @@ def parse_and_audit_diff(
 
     # --- File-level & Diff-level Audits ---
 
+    bypasses, moves = inspect_python_tests(python_test_changes)
+    for path, lines in sorted(bypasses.items()):
+        for line in sorted(lines):
+            findings.append(Finding(
+                "WARNING", "TEST_ASSERTION_BYPASSED", path, line,
+                "New return can exit the test before an existing assertion runs",
+            ))
+    for path, matches in sorted(moves.items()):
+        for line, target, helper in sorted(matches):
+            findings.append(Finding(
+                "WARNING", "ASSERTION_MOVED", path, line,
+                f"Assertion appears to move to {target}:{helper}; verify the helper runs with equivalent inputs",
+            ))
+
     # Net-deleted assertions in test files
     all_test_files = sorted(set(test_assertions_added.keys()) | set(test_assertions_removed.keys()))
     total_assert_added = 0
@@ -1217,7 +1291,8 @@ def parse_and_audit_diff(
         removed_cnt = test_assertions_removed.get(tf, 0)
         total_assert_added += added_cnt
         total_assert_removed += removed_cnt
-        if removed_cnt > added_cnt:
+        unmatched = removed_cnt - added_cnt - len(moves.get(tf, ()))
+        if unmatched > 0:
             findings.append(
                 Finding(
                     severity="CRITICAL",
@@ -1225,7 +1300,7 @@ def parse_and_audit_diff(
                     file=tf,
                     line=0,
                     message=(
-                        f"Net-deleted {removed_cnt - added_cnt} assertion(s) in test file "
+                        f"Net-deleted {unmatched} assertion(s) in test file "
                         f"(-{removed_cnt} removed / +{added_cnt} added)"
                     ),
                 )
@@ -1312,15 +1387,23 @@ def parse_and_audit_diff(
     return summary, findings, directives
 
 
+def format_gate(gate: dict) -> str:
+    return f"{gate['status']} ({gate['mode']}, exit {gate['exit_code']})"
+
+
 def format_receipt(scope_label: str, summary: dict, findings: List[Finding],
                    suppressed: Sequence[dict] = (), policy: Optional[Policy] = None) -> str:
     out = [
         "=== AI DIFF AUDIT RECEIPT ===",
         f"Scope      : {scope_label.translate(DISPLAY_CONTROLS)}",
         f"Verdict    : {summary['verdict']} (critical: {summary['critical_count']}, warnings: {summary['warning_count']})",
+    ]
+    if "gate" in summary:
+        out.append(f"Gate       : {format_gate(summary['gate'])}")
+    out.extend([
         f"Blast      : {summary['files_changed']} file(s), +{summary['lines_added']} / -{summary['lines_removed']} lines",
         f"Assertions : +{summary['test_assertions_added']} / -{summary['test_assertions_removed']} in test files",
-    ]
+    ])
     if policy and policy.source:
         out.append(
             f"Policy     : {policy.source.translate(DISPLAY_CONTROLS)} ({len(policy.rules)} rule override(s), "
@@ -1386,14 +1469,14 @@ def format_github_annotations(scope_label: str, summary: dict, findings: List[Fi
         props = [f"title={_gh_escape_prop('Suppressed ' + item['rule'])}", f"file={_gh_escape_prop(item['file'])}",
                  f"line={item['line']}"]
         lines.append(f"::notice {','.join(props)}::{_gh_escape_data('Waived inline: ' + item['reason'])}")
-    lines.append(
-        f"::notice title=AI Diff Audit ({summary['verdict']})::"
-        + _gh_escape_data(
-            f"Scope: {scope_label} | Files: {summary['files_changed']} "
-            f"(+{summary['lines_added']}/-{summary['lines_removed']}) | "
-            f"Critical: {summary['critical_count']}, Warnings: {summary['warning_count']}"
-        )
+    notice = (
+        f"Scope: {scope_label} | Files: {summary['files_changed']} "
+        f"(+{summary['lines_added']}/-{summary['lines_removed']}) | "
+        f"Critical: {summary['critical_count']}, Warnings: {summary['warning_count']}"
     )
+    if "gate" in summary:
+        notice += f" | Gate: {format_gate(summary['gate'])}"
+    lines.append(f"::notice title=AI Diff Audit ({summary['verdict']})::{_gh_escape_data(notice)}")
     return "\n".join(lines)
 
 
@@ -1412,9 +1495,13 @@ def format_markdown(scope_label: str, summary: dict, findings: List[Finding],
         "| :--- | :--- |",
         f"| **Scope** | `{_md_cell(scope_label)}` |",
         f"| **Verdict** | **{badge}** (critical: {summary['critical_count']}, warnings: {summary['warning_count']}) |",
+    ]
+    if "gate" in summary:
+        out.append(f"| **Gate** | {format_gate(summary['gate'])} |")
+    out.extend([
         f"| **Blast Radius** | {summary['files_changed']} file(s), +{summary['lines_added']} / -{summary['lines_removed']} lines |",
         f"| **Test Assertions** | +{summary['test_assertions_added']} / -{summary['test_assertions_removed']} in test files |",
-    ]
+    ])
     if policy and policy.source:
         out.append(
             f"| **Policy** | `{_md_cell(policy.source)}` ({len(policy.rules)} rule override(s), "
@@ -1532,6 +1619,8 @@ def format_sarif(scope_label: str, summary: dict, findings: List[Finding],
             }
         ],
     }
+    if "gate" in summary:
+        sarif["runs"][0]["properties"]["gate"] = summary["gate"]
     return json.dumps(sarif, indent=2)
 
 
@@ -1674,6 +1763,27 @@ def main() -> int:
         print(f"[ai-diff-audit] ERROR: {exc}", file=sys.stderr)
         return 2
 
+    gate_mode = "report-only" if args.report_only else ("strict" if args.strict else "critical")
+    blocked = not args.report_only and (
+        summary["critical_count"] > 0 or (args.strict and summary["warning_count"] > 0)
+    )
+    summary["gate"] = {
+        "mode": gate_mode,
+        "status": "NOT_ENFORCED" if args.report_only else ("BLOCKED" if blocked else "ALLOWED"),
+        "exit_code": int(blocked),
+    }
+
+    try:
+        if args.summary_file:
+            with open(args.summary_file, "a", encoding="utf-8") as fh:
+                fh.write(format_markdown(scope_label, summary, findings, suppressed, policy))
+        if args.sarif_file:
+            with open(args.sarif_file, "w", encoding="utf-8") as fh:
+                fh.write(format_sarif(scope_label, summary, findings, suppressed) + "\n")
+    except OSError as exc:
+        print(f"[ai-diff-audit] ERROR: {exc}", file=sys.stderr)
+        return 2
+
     if out_format == "json":
         payload = {
             "version": VERSION,
@@ -1700,24 +1810,7 @@ def main() -> int:
     else:
         print(format_receipt(scope_label, summary, findings, suppressed, policy))
 
-    try:
-        if args.summary_file:
-            with open(args.summary_file, "a", encoding="utf-8") as fh:
-                fh.write(format_markdown(scope_label, summary, findings, suppressed, policy))
-        if args.sarif_file:
-            with open(args.sarif_file, "w", encoding="utf-8") as fh:
-                fh.write(format_sarif(scope_label, summary, findings, suppressed) + "\n")
-    except OSError as exc:
-        print(f"[ai-diff-audit] ERROR: {exc}", file=sys.stderr)
-        return 2
-
-    if args.report_only:
-        return 0
-    if summary["critical_count"] > 0:
-        return 1
-    if args.strict and summary["warning_count"] > 0:
-        return 1
-    return 0
+    return int(blocked)
 
 
 def cli_entry() -> None:

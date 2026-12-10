@@ -44,7 +44,7 @@ git clone https://github.com/haiwei971-ui/ai-diff-audit.git
 python3 ai-diff-audit/scripts/audit-diff.py --repo /path/to/your/repo --staged --report-only
 ```
 
-Try it with a self-contained patch before using it on a repository. The example reports the weakened mock assertion and exits successfully in report-only mode.
+Try it with a self-contained patch before using it on a repository. The example reports the weakened mock assertion and shows that the gate was not enforced in report-only mode.
 
 ```bash
 python3 ai-diff-audit/scripts/audit-diff.py --diff-file - --report-only <<'PATCH'
@@ -60,6 +60,7 @@ The report excerpt below shows both findings from removing `()` from `assert_cal
 
 ```text
 Verdict    : FAIL (critical: 2, warnings: 0)
+Gate       : NOT_ENFORCED (report-only, exit 0)
 Assertions : +0 / -1 in test files
 
 Findings:
@@ -147,11 +148,11 @@ bash ai-diff-audit/scripts/ai-diff-audit.sh --base origin/main --format markdown
 bash ai-diff-audit/scripts/ai-diff-audit.sh --base origin/main --format sarif > ai-diff-audit.sarif
 ```
 
-`--working` covers tracked changes, including staged changes. Untracked files that `.gitignore` does not exclude are listed as an `UNTRACKED_FILES` warning; pass `--include-untracked` to audit their contents too. `--allow-path` matches the exact path or its descendants and checks both ends of a rename. Deletions, binary files, and permission-only changes count toward scope. A truncated hunk returns exit code 2.
+`--working` covers tracked changes, including staged changes. Untracked files that `.gitignore` does not exclude are listed as an `UNTRACKED_FILES` warning; pass `--include-untracked` to audit their contents too. `--allow-path` matches the exact path or its descendants and checks both ends of a rename. Deletions, binary files, and permission-only changes count toward scope. An empty diff is valid. Incomplete file sections and truncated hunks return exit code 2 with a diagnostic and no verdict.
 
 `--commit REF` accepts a commit SHA, branch, or tag and ignores working-tree and index changes. For a merge, it audits what landed relative to the first parent. At a shallow history boundary, fetch more history before auditing that commit.
 
-Exit codes are `0` for success, `1` for findings that exceed the selected threshold, and `2` for invalid input or a failed audit. `--report-only` preserves `PASS`, `WARN`, or `FAIL` in the report and returns `0` for findings. Invalid inputs still return `2`.
+The verdict reports findings. The **Gate** field shows the selected policy and whether the run was allowed, blocked, or report-only. JSON includes those fields and the exit code in `summary.gate`. Exit codes are `0` when the gate allows the run or is report-only, `1` when findings block the run, and `2` when the audit could not complete. Report-only still returns `2` for invalid input.
 
 ---
 
@@ -188,6 +189,8 @@ Findings:
 | `TEST_SKIP_ADDED` | `CRITICAL` | `@pytest.mark.skip`, `xfail`, `unittest.skip`, `it.skip`, `xit`, `t.Skip`, `#[ignore]` |
 | `ASSERTION_WEAKENED` | `CRITICAL` | Same assertion count, weaker check: `== 8.17` → `>= 0` / `is not None` / bare truthiness, `assertEqual` → `assertTrue`, `assert_called_once_with` → `assert_called`, `pytest.raises(ValueError)` → `pytest.raises(Exception)`, Jest `toEqual`/`toBe` → `toBeDefined`/`toBeTruthy`/`.not.toBeNull`, testify `Equal` → `NotNil`, Rust `assert_eq!` → `assert!`, compound Python asserts (`and`/`or`), shell test expressions (`[ ... -eq ... ]`, `[[ ... == ... ]]`, `(( ... ))`) including Python asserts in shell heredocs, `grep -q` pattern loosening, `[[ == ]]` glob loosening, and file-test primary loosening (`-f`/`-s` → `-e`) (`v1.5.0`, compound + shell in v1.6.1, grep/glob/file-test in v1.6.2) |
 | `DELETED_TEST_ASSERTIONS` | `CRITICAL` | Net-deleted `assert`, `expect(...)`, `assert_eq!`, `t.Error`/`t.Fatal`, including when the whole test file is removed |
+| `TEST_ASSERTION_BYPASSED` | `WARNING` | An added bare return can skip an existing Python assertion in a visible test body |
+| `ASSERTION_MOVED` | `WARNING` | A removed Python assertion appears intact in a newly checked imported test helper. Review the helper call and its inputs |
 | `TAUTOLOGICAL_TEST_ASSERT` | `CRITICAL` | Fake-green `assert True`, `mock.assert_called*` without `()`, or vacuous `assert all([])` (`v1.2.0`) |
 | `ERROR_MASKING` | `CRITICAL` | `\|\| true`, `; true`, `set +e`, inline/multi-line `except: pass`, empty `catch {}` |
 | `LEAKED_SECRET` | `CRITICAL` | `sk-`, `ghp_`, `github_pat_`, `AKIA`, `xox*`, private key headers, DB password URIs (auto-redacted in output; ignores obvious placeholders) |

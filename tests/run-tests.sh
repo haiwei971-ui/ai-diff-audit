@@ -753,4 +753,7 @@ PY
 python3 "${ROOT_DIR}/tests/test_classifier.py"
 echo "[PASS] Test 15: Classifier unit tests (grep/glob/pattern loosening, shell strength, version consistency)"
 
+python3 "$ROOT_DIR/tests/test_product_receipts.py"
+echo "[PASS] Test 16: Patch validity, Python test integrity, and gate receipts"
+
 echo "ALL TESTS PASSED"
