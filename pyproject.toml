@@ -50,3 +50,6 @@ ai-diff-audit = "ai_diff_audit.cli:cli_entry"
 
 [tool.setuptools.packages.find]
 include = ["ai_diff_audit*"]
+
+[tool.setuptools.package-data]
+"ai_diff_audit.protocol" = ["*.json"]
