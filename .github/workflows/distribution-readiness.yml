@@ -13,9 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.9', '3.13']
-    env:
-      WHEELHOUSE: ${{ runner.temp }}/audit-build-wheels
-      BUILD_ENV: ${{ runner.temp }}/audit-build-env
     steps:
       - name: Check out the candidate commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -25,6 +22,10 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '${{ matrix.python }}'
+      - name: Set paths for the isolated build
+        run: |
+          printf 'WHEELHOUSE=%s/audit-build-wheels\nBUILD_ENV=%s/audit-build-env\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Download hash-pinned build tools
         run: |
           mkdir -p "$WHEELHOUSE"
