@@ -28,3 +28,6 @@ Stop subsequent steps on failure. Revert authorized merges via reviewed PRs (no 
 
 ## Outstanding
 Account-side PyPI and Marketplace settings, actual release/tag inventory, Cloudflare detailed build log, independent artifact download verification, final version approval. Prior preview 006759d7 / 7fe1a02 had owner-reported 10/10 manual acceptance. Production previously observed at 7e25987 / f299ab5a.
+
+## Distribution scope decision (2026-12-10)
+Owner deferred PyPI registration. GitHub source and existing Marketplace listing are the current distribution channels. PyPI ownership, Trusted Publishing and protected publishing environment are deferred gates for a future PyPI release, not prerequisites for GitHub-only distribution. Do not advertise pip or uvx registry installation until ownership and publication are verified. Keep build and install CI enabled. No publication authorized.
