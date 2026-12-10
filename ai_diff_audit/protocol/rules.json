@@ -1,0 +1,238 @@
+{
+  "version": "0.1",
+  "rules": [
+    {
+      "id": "HV.TEST_SKIP_ADDED",
+      "severity": "critical",
+      "aliases": {
+        "ai-diff-audit": "TEST_SKIP_ADDED"
+      }
+    },
+    {
+      "id": "HV.DELETED_TEST_ASSERTIONS",
+      "severity": "critical",
+      "aliases": {
+        "ai-diff-audit": "DELETED_TEST_ASSERTIONS"
+      }
+    },
+    {
+      "id": "HV.ASSERTION_WEAKENED",
+      "severity": "critical",
+      "aliases": {
+        "ai-diff-audit": "ASSERTION_WEAKENED"
+      }
+    },
+    {
+      "id": "HV.TAUTOLOGICAL_TEST_ASSERT",
+      "severity": "critical",
+      "aliases": {
+        "ai-diff-audit": "TAUTOLOGICAL_TEST_ASSERT",
+        "ai-verify-guards": [
+          {
+            "command": "py-test",
+            "pattern": "Tautological|Self-comparison|Vacuous|never invokes the assertion"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.ERROR_MASKING",
+      "severity": "critical",
+      "aliases": {
+        "ai-diff-audit": "ERROR_MASKING",
+        "ai-verify-guards": [
+          {
+            "command": "run-strict",
+            "pattern": "Strict pipeline failed"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.LEAKED_SECRET",
+      "severity": "critical",
+      "aliases": {
+        "ai-diff-audit": "LEAKED_SECRET"
+      }
+    },
+    {
+      "id": "HV.MERGE_CONFLICT_MARKER",
+      "severity": "critical",
+      "aliases": {
+        "ai-diff-audit": "MERGE_CONFLICT_MARKER"
+      }
+    },
+    {
+      "id": "HV.OUT_OF_SCOPE_EDIT",
+      "severity": "critical",
+      "aliases": {
+        "ai-diff-audit": "OUT_OF_SCOPE_EDIT"
+      }
+    },
+    {
+      "id": "HV.SILENT_PATH_JOIN_WIPE",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "SILENT_PATH_JOIN_WIPE",
+        "ai-verify-guards": [
+          {
+            "command": "py-silent",
+            "pattern": "wipes any base URL"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.LINTER_SUPPRESSED",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "LINTER_SUPPRESSED"
+      }
+    },
+    {
+      "id": "HV.SENSITIVE_FILE_TOUCHED",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "SENSITIVE_FILE_TOUCHED"
+      }
+    },
+    {
+      "id": "HV.BLAST_RADIUS_FILES",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "BLAST_RADIUS_FILES"
+      }
+    },
+    {
+      "id": "HV.BLAST_RADIUS_LINES",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "BLAST_RADIUS_LINES"
+      }
+    },
+    {
+      "id": "HV.DEBUG_RESIDUE",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "DEBUG_RESIDUE"
+      }
+    },
+    {
+      "id": "HV.HIDDEN_CRLF",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "HIDDEN_CRLF",
+        "ai-verify-guards": [
+          {
+            "command": "script",
+            "pattern": "Hidden CRLF"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.EXEC_BIT_REMOVED",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "EXEC_BIT_REMOVED"
+      }
+    },
+    {
+      "id": "HV.UNTRACKED_FILES",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "UNTRACKED_FILES"
+      }
+    },
+    {
+      "id": "HV.AUDIT_POLICY_CHANGED",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "AUDIT_POLICY_CHANGED"
+      }
+    },
+    {
+      "id": "HV.INVALID_SUPPRESSION",
+      "severity": "warning",
+      "aliases": {
+        "ai-diff-audit": "INVALID_SUPPRESSION"
+      }
+    },
+    {
+      "id": "HV.SHELL_SYNTAX",
+      "severity": "warning",
+      "aliases": {
+        "ai-verify-guards": [
+          {
+            "command": "script",
+            "pattern": "Bash syntax check failed"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.STRICT_JSON",
+      "severity": "warning",
+      "aliases": {
+        "ai-verify-guards": [
+          {
+            "command": "json",
+            "pattern": "Invalid strict JSON"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.STRING_BOOL",
+      "severity": "warning",
+      "aliases": {
+        "ai-verify-guards": [
+          {
+            "command": "py-silent",
+            "pattern": "evaluates to True"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.MISSING_FILES",
+      "severity": "warning",
+      "aliases": {
+        "ai-verify-guards": [
+          {
+            "command": "diff-dirs",
+            "pattern": "Files present in"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.REGEX_MISMATCH",
+      "severity": "warning",
+      "aliases": {
+        "ai-verify-guards": [
+          {
+            "command": "regex",
+            "pattern": "Expected MATCH|Expected REJECT"
+          }
+        ]
+      }
+    },
+    {
+      "id": "HV.PYTHON_SYNTAX",
+      "severity": "warning",
+      "aliases": {
+        "ai-verify-guards": [
+          {
+            "command": "py-test",
+            "pattern": "Python syntax error"
+          },
+          {
+            "command": "py-silent",
+            "pattern": "Python syntax error"
+          }
+        ]
+      }
+    }
+  ]
+}
