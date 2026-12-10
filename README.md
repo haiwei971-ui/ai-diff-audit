@@ -29,24 +29,11 @@ When AI coding agents hit a stubborn test failure or linter error, they often op
 
 ## Quick Start
 
-Install zero-dependency via `uvx` / `pipx` / `pip`, or run directly from a clone:
+With Git and Python 3.9+, run one self-contained example from the published `v1.6.2` release.
+No local project or package installation is needed.
 
 ```bash
-# Run without cloning (zero runtime dependencies)
-uvx --from git+https://github.com/haiwei971-ui/ai-diff-audit.git ai-diff-audit --staged --report-only
-
-# Or install globally with pipx
-pipx install git+https://github.com/haiwei971-ui/ai-diff-audit.git
-ai-diff-audit --staged --report-only
-
-# Or run directly from source
-git clone https://github.com/haiwei971-ui/ai-diff-audit.git
-python3 ai-diff-audit/scripts/audit-diff.py --repo /path/to/your/repo --staged --report-only
-```
-
-Try it with a self-contained patch before using it on a repository. The example reports the weakened mock assertion and shows that the gate was not enforced in report-only mode.
-
-```bash
+git clone --quiet --depth 1 --branch v1.6.2 https://github.com/haiwei971-ui/ai-diff-audit.git
 python3 ai-diff-audit/scripts/audit-diff.py --diff-file - --report-only <<'PATCH'
 --- a/tests/test_payment.py
 +++ b/tests/test_payment.py
@@ -56,17 +43,28 @@ python3 ai-diff-audit/scripts/audit-diff.py --diff-file - --report-only <<'PATCH
 +    mock_send.assert_called_once
 PATCH
 ```
-The report excerpt below shows both findings from removing `()` from `assert_called_once`.
+
+Actual receipt from that command:
 
 ```text
+=== AI DIFF AUDIT RECEIPT ===
+Scope      : stdin unified diff
 Verdict    : FAIL (critical: 2, warnings: 0)
-Gate       : NOT_ENFORCED (report-only, exit 0)
+Blast      : 1 file(s), +1 / -1 lines
 Assertions : +0 / -1 in test files
 
 Findings:
   1. [CRITICAL] TAUTOLOGICAL_TEST_ASSERT @ tests/test_payment.py:2
+     Mock assertion 'assert_called_once' referenced without '()'
+     >     mock_send.assert_called_once
   2. [CRITICAL] DELETED_TEST_ASSERTIONS @ tests/test_payment.py
+     Net-deleted 1 assertion(s) in test file (-1 removed / +0 added)
+=============================
 ```
+
+The receipt marks the weakened test `FAIL`. In report-only mode the command exits `0`.
+To try it on a real pull request, add the report-only GitHub Action below.
+See the [labeled patch benchmark](benchmarks/REVIEW_BENCHMARK.md) for more cases and reproduction steps.
 
 ## GitHub Actions
 
