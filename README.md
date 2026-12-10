@@ -10,6 +10,8 @@ Review changes that can leave CI green after a test is weakened or a file is edi
 
 Built & maintained by **Harvey | AI Code Verification** ([harveyi.com](https://harveyi.com) · [@lxy71 on X](https://x.com/lxy71) · Companion repo: [ai-verify-guards](https://github.com/haiwei971-ui/ai-verify-guards)).
 
+**Verify before you merge.** Part of Harvey's AI Verification Infrastructure. [Harvey product portfolio](https://harveyi.com).
+
 ---
 
 ## Why This Exists

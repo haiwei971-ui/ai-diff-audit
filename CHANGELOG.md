@@ -3,6 +3,12 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - Unreleased
+
+- Add detection benchmark and shared verification protocol.
+- Package protocol resources and verify installed distributions on Python 3.9 and 3.13.
+- Add cross-repository consistency CI.
+
 ## [1.6.2] - 2026-12-07
 
 - `ASSERTION_WEAKENED` now catches `grep -q` pattern loosening in shell tests (`grep -q "v1.3.0"` → `grep -q "v1"`, anchor removal, `\.` → `.`, trailing `.*` broadening, `+` → `*`, `-i` added, `-F` dropped) by comparing the old and new patterns directly, plus `[[ == ]]` glob loosening (`ok` → `o*`, `report.txt` → `*.txt`) and file-test primary loosening (`[ -f ... ]` → `[ -e ... ]`, `test -s ...` → `test -e ...`). Value updates and tightenings are not flagged.
