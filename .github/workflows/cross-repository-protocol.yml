@@ -1,0 +1,49 @@
+name: Cross-repository protocol
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  consistency:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: haiwei971-ui/ai-verify-guards
+          ref: 78ed4bf7684deaecaabbbc8fa3d388e44bcd483f
+          path: peer
+          persist-credentials: false
+      - name: Verify shared protocol and Audit-only extensions
+        run: |
+          set -eu
+          for file in rules.json report.schema.json adapter.py; do
+            cmp "protocol/$file" "ai_diff_audit/protocol/$file"
+          done
+          cmp protocol/adapter.py peer/protocol/adapter.py
+          python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+
+          local, shared = (Path(p) for p in ("protocol", "peer/protocol"))
+          names = ("TEST_ASSERTION_BYPASSED", "ASSERTION_MOVED")
+          extensions = [
+              {"id": f"HV.{name}", "severity": "warning", "aliases": {"ai-diff-audit": name}}
+              for name in names
+          ]
+          def read(root, file):
+              return json.loads((root / file).read_text())
+
+          rules = read(shared, "rules.json")
+          rules["rules"].extend(extensions)
+          assert rules == read(local, "rules.json"), "Registry differs beyond declared extensions"
+          schema = read(shared, "report.schema.json")
+          enum = schema["properties"]["findings"]["items"]["properties"]["rule_id"]["enum"]
+          enum.extend(rule["id"] for rule in extensions)
+          assert schema == read(local, "report.schema.json"), "Schema differs beyond declared extensions"
+          PYTHON
