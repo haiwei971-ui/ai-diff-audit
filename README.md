@@ -2,7 +2,7 @@
 
 Review changes that can leave CI green after a test is weakened or a file is edited outside the requested scope. Runs locally and in GitHub Actions with Git and Python's standard library.
 
-[![Version](https://img.shields.io/badge/Version-v1.6.2-38bdf8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.7.0-38bdf8.svg)](CHANGELOG.md)
 [![CI](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/haiwei971-ui/ai-diff-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib-green.svg)](scripts/audit-diff.py)
@@ -31,11 +31,13 @@ When AI coding agents hit a stubborn test failure or linter error, they often op
 
 ## Quick Start
 
-With Git and Python 3.9+, run one self-contained example from the published `v1.6.2` release.
+[GitHub Release v1.7.0](https://github.com/haiwei971-ui/ai-diff-audit/releases/tag/v1.7.0) includes a wheel, source distribution, and `SHA256SUMS`. The Python packages are distributed through GitHub Releases only. The [GitHub Marketplace Action](https://github.com/marketplace/actions/ai-diff-audit) can run directly in a workflow.
+
+With Git and Python 3.9+, run one self-contained example from the published `v1.7.0` release.
 No local project or package installation is needed.
 
 ```bash
-git clone --quiet --depth 1 --branch v1.6.2 https://github.com/haiwei971-ui/ai-diff-audit.git
+git clone --quiet --depth 1 --branch v1.7.0 https://github.com/haiwei971-ui/ai-diff-audit.git
 python3 ai-diff-audit/scripts/audit-diff.py --diff-file - --report-only <<'PATCH'
 --- a/tests/test_payment.py
 +++ b/tests/test_payment.py
@@ -52,6 +54,7 @@ Actual receipt from that command:
 === AI DIFF AUDIT RECEIPT ===
 Scope      : stdin unified diff
 Verdict    : FAIL (critical: 2, warnings: 0)
+Gate       : NOT_ENFORCED (report-only, exit 0)
 Blast      : 1 file(s), +1 / -1 lines
 Assertions : +0 / -1 in test files
 
@@ -70,6 +73,8 @@ See the [labeled patch benchmark](benchmarks/REVIEW_BENCHMARK.md) for more cases
 
 ## GitHub Actions
 
+Use `@v1.7.0` for a fixed release, or pin its commit `ff78660a1a12a25b718b601658b084ee09aac3bc`. The floating `@v1` tag can change. Check the warning policy before upgrading. The new Python findings can block workflows using `fail-on: warning`.
+
 Save the workflow below as `.github/workflows/diff-audit.yml` in your repository. The action annotates findings and starts in report-only mode. Set `fail-on: critical` after reviewing the results on your PRs. Use `fail-on: warning` to gate on warnings too.
 
 ```yaml
@@ -85,7 +90,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: haiwei971-ui/ai-diff-audit@v1.6.2
+      - uses: haiwei971-ui/ai-diff-audit@v1.7.0
         id: diff-audit
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
@@ -105,7 +110,7 @@ Add `ai-diff-audit` to `.pre-commit-config.yaml` to audit staged diffs automatic
 ```yaml
 repos:
   - repo: https://github.com/haiwei971-ui/ai-diff-audit
-    rev: v1.6.2
+    rev: v1.7.0
     hooks:
       - id: ai-diff-audit # use ai-diff-audit-strict to fail on warnings too
 ```
@@ -260,7 +265,7 @@ bash tests/run-tests.sh
 
 ## Agent Skill Support (`SKILL.md`)
 
-This repository includes a standard `SKILL.md` for Claude Code, Cursor, Codex, and Agensi so your coding agent can invoke `ai-diff-audit` automatically before committing or summarizing a PR.
+This repository includes a standard `SKILL.md` for Claude Code, Cursor, and Codex so your coding agent can invoke `ai-diff-audit` automatically before committing or summarizing a PR.
 
 ---
 

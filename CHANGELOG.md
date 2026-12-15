@@ -3,7 +3,14 @@
 All notable changes to `ai-diff-audit` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
-## [1.7.0] - Unreleased
+## Unreleased
+
+- Read the package version when running `ai_diff_audit/cli.py` directly. For the original v1.7.0 checkout, use `python3 scripts/audit-diff.py --version` or `python3 -m ai_diff_audit --version`.
+
+## [1.7.0] - 2026-12-15
+
+- [GitHub Release](https://github.com/haiwei971-ui/ai-diff-audit/releases/tag/v1.7.0) with wheel, source distribution and SHA-256 checksums.
+- Flag Python test assertions bypassed by early returns or moved into imported helpers. Report the enforcement decision separately from the audit verdict.
 
 - Add detection benchmark and shared verification protocol.
 - Package protocol resources and verify installed distributions on Python 3.9 and 3.13.

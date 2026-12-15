@@ -19,14 +19,14 @@ def main():
         raise ValueError("Expected one shell block and one exact receipt in Quick Start")
     shell = commands[0]
     expected_prefix = (
-        "git clone --quiet --depth 1 --branch v1.6.2 https://github.com/haiwei971-ui/ai-diff-audit.git\n"
+        "git clone --quiet --depth 1 --branch v1.7.0 https://github.com/haiwei971-ui/ai-diff-audit.git\n"
         "python3 ai-diff-audit/scripts/audit-diff.py --diff-file - --report-only <<'PATCH'\n"
     )
     if not shell.startswith(expected_prefix) or not shell.endswith("\nPATCH"):
         raise ValueError("Unexpected Quick Start command or release")
     patch = shell[len(expected_prefix):-len("\nPATCH")]
     version = subprocess.check_output([sys.executable, str(cli), "--version"], text=True).strip()
-    if version != "ai-diff-audit 1.6.2":
+    if version != "ai-diff-audit 1.7.0":
         raise ValueError(f"Unexpected release under test: {version}")
     with tempfile.TemporaryDirectory() as empty:
         audit = subprocess.run(
@@ -35,7 +35,7 @@ def main():
         )
     if audit.stderr or audit.stdout.rstrip("\n") != receipts[0]:
         raise AssertionError("The published release does not reproduce the documented receipt")
-    print("Quick Start reproduced the documented v1.6.2 receipt with exit 0.")
+    print("Quick Start reproduced the documented v1.7.0 receipt with exit 0.")
 
 
 if __name__ == "__main__":
