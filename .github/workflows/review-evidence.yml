@@ -21,14 +21,23 @@ jobs:
       - name: Check out the documented stable release
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: refs/tags/v1.6.2
+          ref: refs/tags/v1.7.0
           path: quick-start-release
           persist-credentials: false
       - name: Verify the documented receipt
         run: |
-          test "$(git -C quick-start-release rev-parse HEAD)" = b19fd97adf9263764c88573c0c22dd79922a2ceb
+          test "$(git -C quick-start-release rev-parse HEAD)" = ff78660a1a12a25b718b601658b084ee09aac3bc
           python3 tests/check_quick_start.py quick-start-release/scripts/audit-diff.py
-      - name: Report labeled stable baseline detections
-        run: |
-          echo '# v1.6.2 baseline' >> "$GITHUB_STEP_SUMMARY"
+          echo '# v1.7.0 release' >> "$GITHUB_STEP_SUMMARY"
           python3 benchmarks/review_benchmark.py --audit-script quick-start-release/scripts/audit-diff.py --format markdown >> "$GITHUB_STEP_SUMMARY"
+      - name: Check out the historical baseline
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/tags/v1.6.2
+          path: baseline-release
+          persist-credentials: false
+      - name: Report labeled baseline detections
+        run: |
+          test "$(git -C baseline-release rev-parse HEAD)" = b19fd97adf9263764c88573c0c22dd79922a2ceb
+          echo '# v1.6.2 baseline' >> "$GITHUB_STEP_SUMMARY"
+          python3 benchmarks/review_benchmark.py --audit-script baseline-release/scripts/audit-diff.py --format markdown >> "$GITHUB_STEP_SUMMARY"

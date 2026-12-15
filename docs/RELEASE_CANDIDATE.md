@@ -1,6 +1,6 @@
 # Harvey release candidate gate (2026-12-10)
 
-Status: draft; no merge, tag, publication or production deployment authorized.
+> Archived planning notes from 2026-12-10. [AI Diff Audit v1.7.0](https://github.com/haiwei971-ui/ai-diff-audit/releases/tag/v1.7.0) shipped on 2026-12-15. See [distribution checks](DISTRIBUTION_READINESS.md) for the current release, baseline and protocol pin. All proposals and status statements below reflect the original review date.
 
 ## Candidate versions
 - Diff Audit: 1.6.2 -> proposed 1.7.0rc1 / 1.7.0.
@@ -10,7 +10,7 @@ Status: draft; no merge, tag, publication or production deployment authorized.
 - Website: immutable preview SHA, no production deployment.
 
 ## Protocol synchronization
-Guards reference is pinned to 54dd7a97bbec926a6fc7779f2d76d2d7ad665dfd in cross-repository-protocol.yml. Update the registry, schema and adapter together in both repositories and the packaged Audit copy. Review Guards first, then update the Audit pin to the reviewed commit and rerun CI. A pin is reproducible, not a live drift monitor. Never delete the referenced commit before a durable release reference exists.
+The original plan pinned Guards to 54dd7a97bbec926a6fc7779f2d76d2d7ad665dfd in cross-repository-protocol.yml. Update the registry, schema and adapter together in both repositories and the packaged Audit copy. Review Guards first, then update the Audit pin to the reviewed commit and rerun CI. A pin is reproducible, not a live drift monitor. Never delete the referenced commit before a durable release reference exists.
 
 ## Release gates
 - Verify existing tags and published versions, package ownership and name availability.

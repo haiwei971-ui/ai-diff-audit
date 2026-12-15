@@ -25,13 +25,15 @@ Add a case with a small reproducible patch, its provenance, expected rules, and 
 
 ## Recorded comparison
 
-Both versions ran on these same 15 cases with zero execution errors.
+On 2026-12-15 both released CLIs ran against the 15 fixtures from [v1.7.0](https://github.com/haiwei971-ui/ai-diff-audit/tree/v1.7.0/benchmarks) with zero execution errors. The earlier [PR #12](https://github.com/haiwei971-ui/ai-diff-audit/pull/12) comparison had the same counts. The rows below come from separate runs of the two release tags.
+
+To reproduce, check out v1.7.0 for the runner and fixtures, then run the commands above with each CLI. The v1.6.2 checkout supplies only the baseline CLI.
 
 | Fixture group | Version | True positives | False positives | False negatives |
 | --- | --- | ---: | ---: | ---: |
 | 5 public PR file diffs | v1.6.2 | 1 | 0 | 0 |
-| 5 public PR file diffs | [P0 candidate](https://github.com/haiwei971-ui/ai-diff-audit/pull/12) | 1 | 0 | 0 |
+| 5 public PR file diffs | v1.7.0 | 1 | 0 | 0 |
 | 10 controlled cases | v1.6.2 | 4 | 1 | 2 |
-| 10 controlled cases | [P0 candidate](https://github.com/haiwei971-ui/ai-diff-audit/pull/12) | 6 | 0 | 0 |
+| 10 controlled cases | v1.7.0 | 6 | 0 | 0 |
 
 The public subset has one labeled positive, for a compatibility skip. The differences between versions occur on the controlled early-return and helper-relocation cases. The counts describe this curated set. Broader accuracy needs more labeled real PRs.

@@ -11,7 +11,9 @@ Also run by tests/run-tests.sh as Test 15.
 
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -148,6 +150,17 @@ class TestPythonCompound(unittest.TestCase):
 
 
 class TestVersionConsistency(unittest.TestCase):
+    def test_cli_versions_match_from_outside_checkout(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as cwd:
+            for script in ("ai_diff_audit/cli.py", "scripts/audit-diff.py"):
+                with self.subTest(script=script):
+                    output = subprocess.check_output(
+                        [sys.executable, "-I", os.path.join(root, script), "--version"],
+                        cwd=cwd, text=True, timeout=15,
+                    )
+                    self.assertEqual(output.strip(), f"ai-diff-audit {VERSION}")
+
     def test_pyproject_matches_package(self):
         # v1.6.1 shipped with ai_diff_audit/__init__.py still at 1.6.0;
         # this test exists so a version bump can never half-land again.

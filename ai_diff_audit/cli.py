@@ -30,12 +30,16 @@ from dataclasses import dataclass, asdict, field
 from pathlib import PurePosixPath
 from typing import Iterator, List, Optional, Sequence, Tuple
 
-try:
+if __package__:
     from . import VERSION
     from .python_checks import inspect_python_tests
-except ImportError:
-    VERSION = "1.6.2"
-    from python_checks import inspect_python_tests
+else:
+    # Direct execution from a source checkout must use the adjacent package.
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from ai_diff_audit import VERSION
+    from ai_diff_audit.python_checks import inspect_python_tests
 
 
 @dataclass
