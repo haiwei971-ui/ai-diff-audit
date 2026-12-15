@@ -1,0 +1,28 @@
+name: Align v1 with the published v1.7.0 tag
+on:
+  push:
+    branches: ['maintenance/align-v1-ff78660a']
+permissions: {}
+jobs:
+  advance:
+    if: github.repository == 'haiwei971-ui/ai-diff-audit' && github.ref == 'refs/heads/maintenance/align-v1-ff78660a' && github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Check both tags and fast-forward v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo='repos/haiwei971-ui/ai-diff-audit'
+          old='b19fd97adf9263764c88573c0c22dd79922a2ceb'
+          target='ff78660a1a12a25b718b601658b084ee09aac3bc'
+          test "$(gh api "$repo/git/ref/tags/v1" --jq .object.sha)" = "$old"
+          test "$(gh api "$repo/git/ref/tags/v1.7.0" --jq .object.sha)" = "$target"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = v1.7.0
+          test "$(gh api "$repo/compare/$old...$target" --jq .status)" = ahead
+          gh api --method PATCH "$repo/git/refs/tags/v1" -f sha="$target" -F force=false --jq .object.sha
+          test "$(gh api "$repo/git/ref/tags/v1" --jq .object.sha)" = "$target"
